@@ -1,0 +1,227 @@
+{
+  "alertPolicies": [
+    {
+      "name": "High Error Rate - Cloud Functions",
+      "description": "Alert when Cloud Function error rate exceeds 5% in 10 minutes",
+      "conditions": [
+        {
+          "displayName": "Cloud Function Error Rate",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_function\" AND metric.type=\"cloudfunctions.googleapis.com/error_count\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 0.05,
+            "duration": "600s",
+            "aggregations": [
+              {
+                "alignmentPeriod": "60s",
+                "perSeriesAligner": "ALIGN_RATE"
+              }
+            ]
+          }
+        }
+      ],
+      "notificationChannels": [],
+      "alertStrategy": {
+        "autoClose": "1800s"
+      },
+      "severity": "CRITICAL"
+    },
+    {
+      "name": "Failed Authentication Attempts",
+      "description": "Alert when failed login attempts exceed 5 in 5 minutes",
+      "conditions": [
+        {
+          "displayName": "Failed Logins",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_firestore_database\" AND metric.type=\"firestore.googleapis.com/document/read_operations\" AND resource.label.database_id=\"(default)\" AND metric.label.status=\"FAILED_AUTH\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 5,
+            "duration": "300s"
+          }
+        }
+      ],
+      "notificationChannels": [],
+      "severity": "HIGH"
+    },
+    {
+      "name": "Marketplace Sync Failures",
+      "description": "Alert when marketplace sync fails for any platform",
+      "conditions": [
+        {
+          "displayName": "Sync Job Failures",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_function\" AND resource.labels.function_name=\"processSyncQueue\" AND metric.type=\"logging.googleapis.com/user/sync_failures\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 0,
+            "duration": "300s"
+          }
+        }
+      ],
+      "notificationChannels": [],
+      "severity": "HIGH"
+    },
+    {
+      "name": "Database Quota Exceeded",
+      "description": "Alert when Firestore quota is approaching limit (>80%)",
+      "conditions": [
+        {
+          "displayName": "Database Write Operations",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_firestore_database\" AND metric.type=\"firestore.googleapis.com/document/write_operations\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 8000,
+            "duration": "60s",
+            "aggregations": [
+              {
+                "alignmentPeriod": "60s",
+                "perSeriesAligner": "ALIGN_RATE"
+              }
+            ]
+          }
+        }
+      ],
+      "notificationChannels": [],
+      "severity": "CRITICAL"
+    },
+    {
+      "name": "Cloud Function Timeout",
+      "description": "Alert when Cloud Function execution times out",
+      "conditions": [
+        {
+          "displayName": "Function Timeout",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_function\" AND metric.type=\"cloudfunctions.googleapis.com/timeout_count\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 0,
+            "duration": "60s"
+          }
+        }
+      ],
+      "notificationChannels": [],
+      "severity": "HIGH"
+    },
+    {
+      "name": "Unusual Firestore Write Pattern",
+      "description": "Alert on bulk writes (>1000 operations per minute)",
+      "conditions": [
+        {
+          "displayName": "Bulk Writes",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_firestore_database\" AND metric.type=\"firestore.googleapis.com/document/write_operations\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 1000,
+            "duration": "60s",
+            "aggregations": [
+              {
+                "alignmentPeriod": "60s",
+                "perSeriesAligner": "ALIGN_RATE"
+              }
+            ]
+          }
+        }
+      ],
+      "notificationChannels": [],
+      "severity": "MEDIUM"
+    },
+    {
+      "name": "Pre-Order Processing Errors",
+      "description": "Alert when pre-order processing fails",
+      "conditions": [
+        {
+          "displayName": "Pre-Order Errors",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_function\" AND resource.labels.function_name=\"processPreOrder\" AND metric.type=\"logging.googleapis.com/user/preorder_errors\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 0,
+            "duration": "300s"
+          }
+        }
+      ],
+      "notificationChannels": [],
+      "severity": "HIGH"
+    },
+    {
+      "name": "API Response Time Degradation",
+      "description": "Alert when average response time exceeds 1000ms",
+      "conditions": [
+        {
+          "displayName": "Response Time P95",
+          "conditionThreshold": {
+            "filter": "resource.type=\"cloud_function\" AND metric.type=\"cloudfunctions.googleapis.com/execution_times\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 1000,
+            "duration": "300s",
+            "aggregations": [
+              {
+                "alignmentPeriod": "60s",
+                "perSeriesAligner": "ALIGN_PERCENTILE_95"
+              }
+            ]
+          }
+        }
+      ],
+      "notificationChannels": [],
+      "severity": "MEDIUM"
+    },
+    {
+      "name": "Service Account Key Expiry",
+      "description": "Alert 30 days before service account key expires",
+      "conditions": [
+        {
+          "displayName": "Service Account Key Age",
+          "conditionThreshold": {
+            "filter": "resource.type=\"service_account_key\" AND metric.type=\"monitoring.googleapis.com/key_age_days\"",
+            "comparison": "COMPARISON_GT",
+            "thresholdValue": 333,
+            "duration": "60s"
+          }
+        }
+      ],
+      "notificationChannels": [],
+      "severity": "HIGH"
+    }
+  ],
+  "notificationChannels": [
+    {
+      "type": "email",
+      "displayName": "Admin Email",
+      "labels": {
+        "email_address": "admin@jm505.example.com"
+      },
+      "enabled": true
+    },
+    {
+      "type": "slack",
+      "displayName": "Security Team Slack",
+      "labels": {
+        "channel_name": "#alerts-security"
+      },
+      "enabled": true
+    },
+    {
+      "type": "slack",
+      "displayName": "Engineering Team Slack",
+      "labels": {
+        "channel_name": "#alerts-engineering"
+      },
+      "enabled": true
+    },
+    {
+      "type": "sms",
+      "displayName": "On-Call Engineer",
+      "labels": {
+        "number": "+1234567890"
+      },
+      "enabled": false
+    }
+  ],
+  "deploymentInstructions": {
+    "step1": "Install gcloud CLI: https://cloud.google.com/sdk/docs/install",
+    "step2": "Authenticate: gcloud auth login",
+    "step3": "Set project: gcloud config set project jm505-prod",
+    "step4": "Create notification channels first: gcloud alpha monitoring channels create --policy-from-file=alert-policies.json",
+    "step5": "Update channel IDs in alert-policies.json with actual IDs from step 4",
+    "step6": "Deploy policies: gcloud alpha monitoring policies create --policy-from-file=alert-policies.json",
+    "step7": "Verify: gcloud alpha monitoring policies list"
+  }
+}

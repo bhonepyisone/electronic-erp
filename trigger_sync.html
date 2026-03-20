@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trigger Product Sync</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        button {
+            background-color: #4f46e5;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            margin: 10px 5px;
+        }
+        button:hover {
+            background-color: #4338ca;
+        }
+        button:disabled {
+            background-color: #d1d5db;
+            cursor: not-allowed;
+        }
+        .result {
+            margin-top: 20px;
+            padding: 15px;
+            border-radius: 6px;
+            background-color: #f3f4f6;
+        }
+        .success {
+            background-color: #d1fae5;
+            color: #065f46;
+        }
+        .error {
+            background-color: #fee2e2;
+            color: #991b1b;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Product Sync Utility</h1>
+        <p>Use this page to manually sync live products to the public store.</p>
+        
+        <div>
+            <button id="loadAppBtn">Load App Store</button>
+            <button id="syncBtn" disabled>Sync Live Products to Public</button>
+            <button id="checkBtn" disabled>Check Product Counts</button>
+        </div>
+        
+        <div id="result" class="result" style="display:none;"></div>
+    </div>
+
+    <script>
+        let appStore = null;
+        
+        document.getElementById('loadAppBtn').addEventListener('click', async () => {
+            const resultDiv = document.getElementById('result');
+            resultDiv.style.display = 'block';
+            resultDiv.className = 'result';
+            resultDiv.innerHTML = 'Loading app store...';
+            
+            try {
+                // Try to access the store from the parent window (the running app)
+                if (window.parent && window.parent.useAppStore) {
+                    appStore = window.parent.useAppStore;
+                } else if (window.opener && window.opener.useAppStore) {
+                    appStore = window.opener.useAppStore;
+                } else {
+                    // Try to fetch and initialize the store directly
+                    const iframe = document.createElement('iframe');
+                    iframe.style.display = 'none';
+                    iframe.src = '/'; // This would load the main app
+                    
+                    document.body.appendChild(iframe);
+                    
+                    // Wait for the iframe to load and access its store
+                    setTimeout(() => {
+                        try {
+                            if (iframe.contentWindow && iframe.contentWindow.useAppStore) {
+                                appStore = iframe.contentWindow.useAppStore;
+                            }
+                        } catch (e) {
+                            console.log('Could not access store from iframe:', e);
+                        }
+                        
+                        if (appStore) {
+                            document.getElementById('syncBtn').disabled = false;
+                            document.getElementById('checkBtn').disabled = false;
+                            resultDiv.innerHTML = 'App store loaded successfully!';
+                        } else {
+                            resultDiv.className = 'result error';
+                            resultDiv.innerHTML = 'Could not load app store. Make sure the main app is running.';
+                        }
+                        
+                        document.body.removeChild(iframe);
+                    }, 3000);
+                    return;
+                }
+                
+                if (appStore) {
+                    document.getElementById('syncBtn').disabled = false;
+                    document.getElementById('checkBtn').disabled = false;
+                    resultDiv.innerHTML = 'App store loaded successfully!';
+                } else {
+                    resultDiv.className = 'result error';
+                    resultDiv.innerHTML = 'Could not load app store. Make sure the main app is running.';
+                }
+            } catch (error) {
+                resultDiv.className = 'result error';
+                resultDiv.innerHTML = `Error loading app store: ${error.message}`;
+            }
+        });
+        
+        document.getElementById('syncBtn').addEventListener('click', async () => {
+            if (!appStore) {
+                alert('Please load the app store first!');
+                return;
+            }
+            
+            const resultDiv = document.getElementById('result');
+            resultDiv.style.display = 'block';
+            resultDiv.className = 'result';
+            resultDiv.innerHTML = 'Syncing live products to public store...';
+            
+            try {
+                // Try to get the store instance and call the sync function
+                const storeInstance = typeof appStore === 'function' ? appStore() : appStore;
+                const syncResult = await storeInstance.syncAllLiveProductsToPublic();
+                
+                resultDiv.className = 'result success';
+                resultDiv.innerHTML = `
+                    <h3>Sync Completed!</h3>
+                    <p>Products added to public: ${syncResult.synced}</p>
+                    <p>Products removed from public: ${syncResult.removed}</p>
+                    <p>Refresh the public store to see changes.</p>
+                `;
+            } catch (error) {
+                resultDiv.className = 'result error';
+                resultDiv.innerHTML = `Sync failed: ${error.message}`;
+                console.error('Sync error:', error);
+            }
+        });
+        
+        document.getElementById('checkBtn').addEventListener('click', async () => {
+            if (!appStore) {
+                alert('Please load the app store first!');
+                return;
+            }
+            
+            const resultDiv = document.getElementById('result');
+            resultDiv.style.display = 'block';
+            resultDiv.className = 'result';
+            resultDiv.innerHTML = 'Checking product counts...';
+            
+            try {
+                const storeInstance = typeof appStore === 'function' ? appStore() : appStore;
+                const products = storeInstance.products || [];
+                const liveProducts = products.filter(p => p.live === true);
+                const notLiveProducts = products.filter(p => p.live === false);
+                const undefinedLiveProducts = products.filter(p => p.live === undefined);
+                
+                resultDiv.innerHTML = `
+                    <h3>Product Count Report</h3>
+                    <p>Total products: ${products.length}</p>
+                    <p>Live products: ${liveProducts.length}</p>
+                    <p>Not live products: ${notLiveProducts.length}</p>
+                    <p>Undefined live status: ${undefinedLiveProducts.length}</p>
+                `;
+            } catch (error) {
+                resultDiv.className = 'result error';
+                resultDiv.innerHTML = `Check failed: ${error.message}`;
+                console.error('Check error:', error);
+            }
+        });
+    </script>
+</body>
+</html>

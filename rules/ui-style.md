@@ -1,0 +1,1 @@
+"Always use Ant Design v5 components. Prefer the 'Compact' theme for the ERP tables. Use the primary color #1890ff."

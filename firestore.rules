@@ -1,0 +1,523 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions
+    function isAdmin() {
+      return request.auth != null && request.auth.token.admin == true;
+    }
+    
+    function isSuperAdmin() {
+      // Check Firestore document role field as fallback
+      let userRole = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+      return request.auth != null && (request.auth.token.admin == true || userRole == 'super-admin' || userRole == 'admin');
+    }
+    
+    function isStaff() {
+      // Check Firestore document role field as fallback
+      let userRole = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+      return request.auth != null && (request.auth.token.staff == true || request.auth.token.admin == true || userRole == 'super-admin' || userRole == 'admin' || userRole == 'manager' || userRole == 'staff');
+    }
+    
+    function isManager() {
+      // Check Firestore document role field as fallback
+      let userRole = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+      return request.auth != null && (request.auth.token.manager == true || request.auth.token.admin == true || userRole == 'super-admin' || userRole == 'admin' || userRole == 'manager');
+    }
+    
+    function isBranchStaff(branchId) {
+      return request.auth != null && 
+             (request.auth.token.branchId == branchId || request.auth.token.branchId == null || isAdmin());
+    }
+    
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+    
+    function hasRequiredFields(required) {
+      return request.resource.data.keys().hasAll(required);
+    }
+    
+    // Require authentication for all operations by default
+    match /{document=**} {
+      allow read, write: if false; // Deny all by default
+    }
+
+    // Public Read: Live inventory items only
+    match /inventory/{document=**} {
+      allow read: if resource.data.live == true || resource.data.isLive == true;
+      allow write: if isAdmin();
+    }
+
+    // Public products collection for public store
+    match /publicProducts {
+      allow read, list: if true;  // public read and list for all
+    }
+    match /publicProducts/{document=**} {
+      allow read: if true;  // public read for all
+      allow write: if isAdmin();
+    }
+    
+    // Branch Management
+    match /branches/{branchId} {
+      // Admins can manage branches
+      allow read: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+    
+    // Allow authenticated staff to read the entire branches collection for UI purposes
+    match /branches {
+      allow read: if isAdmin();
+      allow list: if isAdmin();
+    }
+    
+    // User Management
+    match /users/{userId} {
+      // Users can read their own data (even without custom claims)
+      allow read: if request.auth != null && request.auth.uid == userId;
+      // Admins can read all users
+      allow read: if isAdmin();
+      // Allow authenticated users to read the entire users collection for UI purposes
+      allow read: if request.auth != null && (isAdmin() || isStaff());
+      // Users can update their own basic fields only
+      allow update: if isOwner(userId) && 
+                    !request.resource.data.admin &&
+                    !request.resource.data.role &&
+                    hasRequiredFields(['email', 'name']);
+      // Admins can update any user (except deleting)
+      allow update: if isAdmin();
+      // Allow creation by admin users (which includes Cloud Functions with admin privileges)
+      allow create: if isAdmin(); // Admins (including Cloud Functions with admin claims) can create users
+      // Deletion by admin only
+      allow delete: if isAdmin();
+    }
+    
+    // Allow users with appropriate custom claims to access users collection
+    match /users {
+      allow read: if request.auth != null && (request.auth.token.admin == true || request.auth.token.staff == true);
+      allow list: if request.auth != null && (request.auth.token.admin == true || request.auth.token.staff == true);
+    }
+    
+    // Allow authenticated users to read the entire users collection for UI purposes
+    match /users {
+      allow read: if request.auth != null && (isAdmin() || isStaff());
+      allow list: if request.auth != null && (isAdmin() || isStaff());
+    }
+    
+    // Products - Critical inventory data
+    match /products/{productId} {
+      // Authenticated users can read all products
+      allow read: if request.auth != null;
+      // Unauthenticated users can read only live products (default to live if field not present)
+      // Updated to ensure public access to live products
+      allow read: if request.auth == null && (resource.data.live == true || resource.data.live == null);
+      // Only staff can write
+      allow create: if isStaff() && hasRequiredFields(['name', 'sku', 'category']);
+      allow update: if isStaff();
+      allow delete: if isManager();
+    }
+    
+    // Pre-Orders - Critical financial data
+    match /preOrders/{orderId} {
+      // All authenticated users can read all pre-orders
+      allow read: if request.auth != null;
+      // Staff can create pre-orders
+      allow create: if isStaff() &&
+               hasRequiredFields(['customerId', 'items', 'totalAmount']);
+      // Staff can update
+      allow update: if isStaff();
+      // Manager can delete
+      allow delete: if isManager();
+
+      // Pre-Order Payments
+      match /payments/{paymentId} {
+        allow read: if request.auth != null;
+        allow create: if request.auth != null && isStaff() &&
+               hasRequiredFields(['amount', 'paymentMethod', 'status']);
+        allow update: if request.auth != null && isStaff();
+        allow delete: if request.auth != null && isManager();
+      }
+    }
+
+    // Purchase Orders
+    match /purchaseOrders/{orderId} {
+      // All authenticated users can read all purchase orders
+      allow read: if request.auth != null;
+      // Staff can create/update
+      allow create: if isStaff() && hasRequiredFields(['supplier', 'items', 'totalAmount']);
+      allow update: if isStaff();
+      // Manager can delete
+      allow delete: if isManager();
+    }
+
+    // Tasks
+    match /tasks/{taskId} {
+      // All authenticated users can read all tasks
+      allow read: if request.auth != null;
+      // Staff can create/update
+      allow create: if isStaff();
+      allow update: if isStaff();
+      // Manager can delete
+      allow delete: if isManager();
+    }
+
+    // Layaway Orders
+    match /layawayOrders/{orderId} {
+      // All authenticated users can read all layaway orders
+      allow read: if request.auth != null;
+      // Staff can create/update
+      allow create: if isStaff();
+      allow update: if isStaff();
+      // Manager can delete
+      allow delete: if isManager();
+    }
+
+    // Gift Cards
+    match /giftCards/{cardId} {
+      // All authenticated users can read all gift cards
+      allow read: if request.auth != null;
+      // Staff can create/update
+      allow create: if isStaff();
+      allow update: if isStaff();
+      // Manager can delete
+      allow delete: if isManager();
+    }
+
+    // Appointments
+    match /appointments/{appointmentId} {
+      // All authenticated users can read all appointments
+      allow read: if request.auth != null;
+      // Staff can create/update
+      allow create: if isStaff();
+      allow update: if isStaff();
+      // Manager can delete
+      allow delete: if isManager();
+    }
+
+    // Offline Transactions
+    match /offlineTransactions/{transactionId} {
+      // Only admins can read offline transactions
+      allow read: if isAdmin();
+      // Staff can create (for syncing)
+      allow create: if isStaff();
+      // Prevent updates/deletes
+      allow update, delete: if false;
+    }
+
+    // Bank Accounts & Reconciliations
+    match /bankAccounts/{accountId} {
+      // All authenticated users can read bank accounts
+      allow read: if request.auth != null;
+      // Admins can manage
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /bankReconciliations/{reconciliationId} {
+      // All authenticated users can read reconciliations
+      allow read: if request.auth != null;
+      // Admins can manage
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Notifications
+    match /notifications/{notificationId} {
+      // Users can read their own notifications
+      allow read: if request.auth != null && (
+        // If notification has specific userId, only that user can read it
+        (resource.data.userId != null && isOwner(resource.data.userId)) ||
+        // If notification targets roles, check if user has appropriate role
+        (resource.data.targetRoles != null && 
+         (resource.data.targetRoles.hasAny(['Staff']) && isStaff()) ||
+         (resource.data.targetRoles.hasAny(['Business Owner', 'Manager']) && request.auth.token.owner == true) ||
+         (resource.data.targetRoles.hasAny(['Admin']) && isManager()) ||
+         (resource.data.targetRoles.hasAny(['Super Admin']) && isAdmin())) ||
+        // If notification is for all users in branch
+        (resource.data.branchId != null && isBranchStaff(resource.data.branchId))
+      );
+      
+      // System can create (this should be done by Cloud Functions)
+      allow create: if false; // Cloud Functions only
+      
+      // Users can update (mark as read) only their own notifications
+      allow update: if isOwner(resource.data.userId) && 
+                    request.writeFields.hasOnly(['read']);
+      
+      // Users can delete their own notifications
+      allow delete: if isOwner(resource.data.userId);
+    }
+
+    // Warehouse Layouts & Pick Lists
+    match /warehouseLayouts/{layoutId} {
+      // All authenticated users can read warehouse layouts
+      allow read: if request.auth != null;
+      // Staff can manage
+      allow create, update, delete: if isStaff();
+    }
+
+    match /pickLists/{pickListId} {
+      // All authenticated users can read pick lists
+      allow read: if request.auth != null;
+      // Staff can manage
+      allow create, update, delete: if isStaff();
+    }
+
+    // Training & HR related
+    match /trainingCourses/{courseId} {
+      // All authenticated users can read training courses
+      allow read: if request.auth != null;
+      // Admins can manage
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /userTrainings/{trainingId} {
+      // Users can read their own training
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      // Admins can manage
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /performanceEvaluations/{evaluationId} {
+      // Users can read their own evaluations
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      // Admins can manage
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /timeEntries/{entryId} {
+      // Users can read their own time entries
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      // Staff can create/update
+      allow create, update: if isStaff();
+      // Admins can delete
+      allow delete: if isAdmin();
+    }
+
+    match /leaveRequests/{requestId} {
+      // Users can read their own leave requests
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      // Staff can create/update
+      allow create, update: if isStaff();
+      // Admins can delete
+      allow delete: if isAdmin();
+    }
+
+    match /skills/{skillId} {
+      // All authenticated users can read skills
+      allow read: if request.auth != null;
+      // Admins can manage
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /userSkills/{userSkillId} {
+      // Users can read their own skills
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      // Admins can manage
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /skillAssessments/{assessmentId} {
+      // Users can read their own assessments
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      // Admins can manage
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /payrolls/{payrollId} {
+      // Users can read their own payroll
+      allow read: if isOwner(resource.data.userId) || isAdmin();
+      // Admins can manage
+      allow create, update, delete: if isAdmin();
+    }
+    
+    // Sales Transactions
+    match /sales/{saleId} {
+      // All authenticated users can read all sales (app handles branch filtering)
+      allow read: if request.auth != null;
+      // Staff can create sales
+      allow create: if isStaff() && hasRequiredFields(['items', 'totalAmount', 'branchId']);
+      // Prevent modification of completed sales
+      allow update: if isStaff() &&
+                    resource.data.status != 'completed' &&
+                    request.resource.data.status != 'completed';
+      // Manager can delete (with audit trail)
+      allow delete: if isManager();
+    }
+    
+    // Allow authenticated staff to read the entire sales collection for UI purposes
+    match /sales {
+      allow read: if isStaff();
+      allow list: if isStaff();
+    }
+    
+    // Allow authenticated staff to read the entire products collection for UI purposes
+    // Also allow unauthenticated users to list products (they'll be filtered client-side)
+    match /products {
+      allow read: if request.auth != null && (request.auth.token.admin == true || request.auth.token.staff == true || request.auth.token.manager == true);
+      allow list: if request.auth != null && (request.auth.token.admin == true || request.auth.token.staff == true || request.auth.token.manager == true);
+      // Allow unauthenticated users to list products (they'll be filtered client-side)
+      allow list: if request.auth == null;
+    // Public reads for /products are removed to prevent exposing non-live data.
+    // Only authenticated users (staff/admin/manager) can read /products.
+    }
+    
+    // Customer Data - Privacy sensitive
+    match /customers/{customerId} {
+      // All authenticated users can read all customers (app handles filtering)
+      allow read: if request.auth != null;
+      // Customers can read their own data
+      allow read: if isOwner(customerId);
+      // Customers can create their own document during registration (self-registration)
+      allow create: if request.auth != null && request.auth.uid == customerId;
+      // Customers can update their own data (profile updates)
+      allow update: if request.auth != null && request.auth.uid == customerId && 
+                    !request.resource.data.keys().hasAny(['role', 'status', 'loyaltyPoints', 'loyaltyTier', 'totalPurchases']);
+      // Staff can update any customer
+      allow update: if isStaff();
+      // Manager can delete
+      allow delete: if isManager();
+    }
+    
+    // Allow authenticated staff to read the entire customers collection for UI purposes
+    match /customers {
+      allow read: if request.auth != null;
+      allow list: if request.auth != null;
+    }
+    
+    // Chat Messages - Staff communication
+    match /chatMessages/{messageId} {
+      // Staff and above can read/write messages in their branch
+      allow read, write: if isStaff() && isBranchStaff(request.resource.data.branchId);
+    }
+    
+    // Allow authenticated staff to read the entire chatMessages collection for UI purposes
+    match /chatMessages {
+      allow read: if isStaff();
+      allow list: if isStaff();
+    }
+    
+    // Inventory Logs - Audit trail
+    match /inventoryLogs/{logId} {
+      // All authenticated users can read all logs (app handles branch filtering)
+      allow read: if request.auth != null;
+      // Only staff can create (for audit)
+      allow create: if isStaff();
+      // Prevent modifications to logs (append-only)
+      allow update: if false;
+      allow delete: if isManager();
+    }
+    
+    // Marketplace Settings - Sensitive
+    match /marketplaceSettings/{document=**} {
+      // Only admins can read/write marketplace settings
+      allow read, write: if isAdmin();
+    }
+    
+    // Marketplaces - Registry for all marketplace tabs
+    match /marketplaces/{document=**} {
+      // All authenticated users can read marketplaces
+      allow read: if request.auth != null;
+      // Only admins can write to marketplace registry
+      allow write: if isAdmin();
+    }
+    
+    // Sync Queue - Job processing
+    match /syncQueue/{jobId} {
+      // Staff can read their jobs
+      allow read: if request.auth != null && 
+                  resource.data.userId == request.auth.uid;
+      // Admins can read all
+      allow read: if isAdmin();
+      // Only Cloud Functions create/update (via service account)
+      allow create, update: if false;
+      allow delete: if isManager();
+    }
+    
+    // Sync Errors - Monitoring
+    match /syncErrors/{errorId} {
+      // Only admins can view errors
+      allow read: if isAdmin();
+      // Cloud Functions write errors
+      allow create: if false;
+      // Prevent tampering
+      allow update, delete: if false;
+    }
+    
+    // System Logs - Audit
+    match /system_logs/{logId} {
+      // Only admins can read
+      allow read: if isAdmin();
+      // Cloud Functions write logs
+      allow create: if false;
+      // Append-only
+      allow update, delete: if false;
+    }
+    
+    // Expenses & Financial Data
+    match /expenses/{expenseId} {
+      // All authenticated users can read all expenses (app handles branch filtering)
+      allow read: if request.auth != null;
+      // Only managers can create
+      allow create: if isManager() && hasRequiredFields(['amount', 'category', 'branchId']);
+      // Prevent modification of approved expenses
+      allow update: if isManager() && resource.data.status != 'approved';
+      // Admin delete only
+      allow delete: if isAdmin();
+    }
+    
+    // Audit Trail - Immutable
+    match /history/{auditId} {
+      // All authenticated users can read based on branch and role permissions
+      allow read: if request.auth != null && (
+        // Super Admin can read everything
+        isAdmin() ||
+        // Business Owner can read assigned branches
+        (request.auth.token.owner == true && 
+         resource.data.branchId in request.auth.token.assignedBranches) ||
+        // Admin can read all branches
+        (request.auth.token.admin == true) ||
+        // Staff can read own branch
+        (isStaff() && isBranchStaff(resource.data.branchId))
+      );
+      // Only Cloud Functions can write (for immutability)
+      allow create: if false;
+      // Immutable
+      allow update, delete: if false;
+    }
+    
+    // Rate limiting for data operations
+    match /rateLimits/{document=**} {
+      allow read: if request.auth != null;
+      allow write: if false; // Cloud Functions only
+    }
+    
+    // Settings - App configuration
+    match /settings/appSettings {
+      // All authenticated users can read app settings
+      allow read: if request.auth != null;
+      // Only admins can write app settings
+      allow write: if isAdmin();
+    }
+    
+    match /settings/appSettings/{document=**} {
+      // All authenticated users can read app settings
+      allow read: if request.auth != null;
+      // Only admins can write app settings
+      allow write: if isAdmin();
+    }
+    
+    // Company Info
+    match /settings/company {
+      // All authenticated users can read company info
+      allow read: if request.auth != null;
+      // Only admins can write company info
+      allow write: if isAdmin();
+    }
+    
+    match /settings/company/{document=**} {
+      // All authenticated users can read company info
+      allow read: if request.auth != null;
+      // Only admins can write company info
+      allow write: if isAdmin();
+    }
+  }
+}

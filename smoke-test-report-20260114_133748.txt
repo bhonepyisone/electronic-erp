@@ -1,0 +1,7 @@
+JM505 ERP - Post-Deployment Smoke Tests
+Generated: Wed Jan 14 13:37:48 SEAST 2026
+Project: jm505-5bf10
+Base URL: https://jm505-5bf10.web.app
+
+1. CONNECTIVITY TESTS
+✓ HTTPS connectivity (https://jm505-5bf10.web.app)
