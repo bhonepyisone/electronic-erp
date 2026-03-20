@@ -44,3 +44,19 @@ This summary captures the workspace state that was deployed to Firebase project 
 - Initialize local Git tracking for this workspace and add a remote if you want history synced off-machine
 - Review large frontend bundle size before the next release
 - Consider a focused cleanup of unused or legacy Cloud Functions source files that are not part of the active deployment entrypoint
+
+## Security audit follow-up
+
+- Ran `npm audit` in `functions/`
+- Applied safe non-breaking fixes with `npm audit fix`
+- Resolved the direct high-severity `axios` advisory by updating to `1.13.6`
+- Resolved the low-severity `qs` advisory by updating to `6.14.2`
+- Rebuilt Cloud Functions successfully after the update
+- Remaining advisories: 9 low-severity transitive findings under nested Google packages used by `firebase-admin`
+- npm only proposes `npm audit fix --force` by downgrading `firebase-admin` to `10.3.0` and `firebase-functions` to `4.9.0`, which is a breaking and backwards move, so that fix path was intentionally not applied
+
+## Git tracking status after stabilization
+
+- Local Git repository initialized on branch `main`
+- Baseline commit created: `a620e3a chore: capture post-deploy baseline`
+- No Git remote is configured yet
