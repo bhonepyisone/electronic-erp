@@ -1,14 +1,15 @@
 const { initializeApp } = require('firebase/app');
 const { getFirestore, collection, getDocs } = require('firebase/firestore');
+require('dotenv').config();
 
 // Firebase configuration
 const firebaseConfig = {
-  apiKey: "AIzaSyB0Hq0vFT2Wh8qg0M41tO1G1Fz0p2D4q8w",
-  authDomain: "jm505-5bf10.firebaseapp.com",
-  projectId: "jm505-5bf10",
-  storageBucket: "jm505-5bf10.appspot.com",
-  messagingSenderId: "123456789012",
-  appId: "1:123456789012:web:abcdef1234567890abcdef"
+  apiKey: process.env.VITE_FIREBASE_API_KEY || "",
+  authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || "",
+  projectId: process.env.VITE_FIREBASE_PROJECT_ID || "",
+  storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || "",
+  messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "",
+  appId: process.env.VITE_FIREBASE_APP_ID || ""
 };
 
 // Initialize Firebase
