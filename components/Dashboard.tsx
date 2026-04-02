@@ -1,19 +1,45 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, Suspense } from 'react';
 import { Button } from 'antd';
 import type { AppStore, SaleTransaction, ViewType } from '../types';
 import { Table, Tag } from 'antd';
-import { XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar, AreaChart, Area } from 'recharts';
 import { motion } from 'framer-motion';
 import { useInView } from 'react-intersection-observer';
-import Skeleton from 'react-loading-skeleton';
 import toast from 'react-hot-toast';
-import { formatCurrency, formatDate } from '../utils/uiUtils';
-import { formatCurrencyByCode } from '../utils/currencyUtils';
+import { formatDate } from '../utils/uiUtils';
+import { formatCurrency as formatMoney, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 import { Icon } from './icons';
+import UniversalLoader from './UniversalLoader';
+const DashboardCharts = React.lazy(() => import('./DashboardCharts'));
+
+const toFiniteNumber = (value: unknown): number => {
+  const numericValue = Number(value);
+  return Number.isFinite(numericValue) ? numericValue : 0;
+};
+
+const parseSaleDate = (value: unknown): Date | null => {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
+    const converter = (value as { toDate?: () => Date }).toDate;
+    if (typeof converter === 'function') {
+      const converted = converter();
+      return Number.isNaN(converted.getTime()) ? null : converted;
+    }
+  }
+
+  const parsed = new Date(String(value ?? ''));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
 
 // Simple linear regression function for sales forecasting
 const linearRegression = (data: { x: number; y: number }[]): { slope: number; intercept: number } => {
   const n = data.length;
+  if (n === 0) {
+    return { slope: 0, intercept: 0 };
+  }
+
   let sumX = 0;
   let sumY = 0;
   let sumXY = 0;
@@ -26,7 +52,8 @@ const linearRegression = (data: { x: number; y: number }[]): { slope: number; in
     sumXX += data[i].x * data[i].x;
   }
 
-  const slope = (n * sumXY - sumX * sumY) / (n * sumXX - sumX * sumX);
+  const denominator = n * sumXX - sumX * sumX;
+  const slope = denominator === 0 ? 0 : (n * sumXY - sumX * sumY) / denominator;
   const intercept = (sumY - slope * sumX) / n;
 
   return { slope, intercept };
@@ -35,13 +62,27 @@ const linearRegression = (data: { x: number; y: number }[]): { slope: number; in
 // Forecast function
 const forecastSales = (historicalData: SaleTransaction[], daysAhead: number = 7): { date: string; predictedRevenue: number }[] => {
   // Prepare data for regression (days since epoch vs revenue)
-  const dataPoints = historicalData.map(sale => ({
-    x: new Date(sale.date).getTime(),
-    y: sale.totalAmount
-  }));
+  const dataPoints = historicalData
+    .map((sale) => {
+      const date = parseSaleDate(sale.date);
+      if (!date) {
+        return null;
+      }
+
+      return {
+        x: date.getTime(),
+        y: toFiniteNumber(sale.totalAmount),
+      };
+    })
+    .filter((point): point is { x: number; y: number } => point !== null);
+
+  if (dataPoints.length === 0) {
+    return [];
+  }
 
   // Calculate regression
   const { slope, intercept } = linearRegression(dataPoints);
+  const averageRevenue = dataPoints.reduce((sum, point) => sum + point.y, 0) / dataPoints.length;
 
   // Generate forecast for next 7 days
   const forecast = [];
@@ -51,7 +92,11 @@ const forecastSales = (historicalData: SaleTransaction[], daysAhead: number = 7)
     const forecastDate = new Date(today);
     forecastDate.setDate(today.getDate() + i);
     const x = forecastDate.getTime();
-    const predictedRevenue = Math.max(0, slope * x + intercept); // Ensure non-negative
+    const regressedValue = slope * x + intercept;
+    const predictedRevenueBase = dataPoints.length < 2 || !Number.isFinite(regressedValue)
+      ? averageRevenue
+      : regressedValue;
+    const predictedRevenue = Math.max(0, predictedRevenueBase); // Ensure non-negative
     
     forecast.push({
       date: forecastDate.toLocaleDateString(undefined, { weekday: 'short' }),
@@ -87,21 +132,9 @@ const StatCard: React.FC<{
         transition={{ duration: 0.5 }}
         className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 flex flex-col"
       >
-        <div className="flex justify-between items-start">
-          <div className="min-w-0 flex-1">
-            <Skeleton width={100} />
-            <Skeleton width={80} height={32} className="mt-2" />
-            {subtitle && <Skeleton width={60} className="mt-2" />}
-          </div>
-          <div className={`shrink-0 p-3 rounded-full ${color}`}>
-            <Skeleton circle width={24} height={24} />
-          </div>
+        <div className="flex min-h-[110px] items-center justify-center">
+          <UniversalLoader size="md" label={null} />
         </div>
-        {trend && trendValue && (
-          <div className="mt-3 flex items-center">
-            <Skeleton width={60} height={20} />
-          </div>
-        )}
       </motion.div>
     );
   }
@@ -138,47 +171,49 @@ const StatCard: React.FC<{
   );
 };
 
-// Custom Tooltip for Charts
-const CustomTooltip = ({ active, payload, label }: { active?: boolean; payload?: unknown[]; label?: string }) => {
-  if (active && payload && payload.length) {
-    return (
-      <div className="bg-[var(--color-surface)] p-4 rounded-lg shadow-lg border border-[var(--color-border)]">
-        <p className="font-bold text-[var(--color-text)] mb-2">{label}</p>
-        {payload.map((entry) => {
-          const e = entry as { dataKey: string; color: string; name: string; value: number };
-          return (
-            <p key={e.dataKey} className="text-sm" style={{ color: e.color }}>
-              {e.name}: <span className="font-medium">
-                {formatCurrencyByCode(e.value || 0, 'USD', 0)}
-              </span>
-            </p>
-          );
-        })}
+const DashboardChartsFallback: React.FC = () => (
+  <div className="space-y-6">
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div className="flex h-[336px] items-center justify-center rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-800">
+        <UniversalLoader size="lg" label={null} />
       </div>
-    );
-  }
-  return null;
-};
-
-// Custom Tooltip for Inventory Chart
-const InventoryTooltip = ({ active, payload }: { active?: boolean; payload?: unknown[] }) => {
-  if (active && payload && payload.length) {
-    const data = (payload[0] as { payload: { name: string; value: number } }).payload;
-    return (
-      <div className="bg-[var(--color-surface)] text-[var(--color-text)] p-3 rounded-lg shadow-xl text-sm border border-[var(--color-border)] backdrop-blur-sm z-50">
-        <p className="font-semibold mb-1">{data.name}</p>
-        <div className="space-y-1">
-            <p className="text-xs text-[var(--color-text-secondary)]">Count: <span className="font-medium">{data.value}</span> items</p>
-        </div>
+      <div className="flex h-[336px] items-center justify-center rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-800">
+        <UniversalLoader size="lg" label={null} />
       </div>
-    );
-  }
-  return null;
-};
+    </div>
+    <div className="flex h-[336px] items-center justify-center rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-700 dark:bg-slate-800">
+      <UniversalLoader size="lg" label={null} />
+    </div>
+  </div>
+);
 
 const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) => void }> = ({ store, setCurrentView }) => {
   const { products, sales, tasks, appSettings, currentUser, currentBranchId, users, customers } = store;
   const [loading, setLoading] = useState(true);
+  const currencyConfig = useMemo(() => getCurrencyConfigFromSettings(appSettings), [appSettings]);
+
+  const getBranchAwareVariantStock = React.useCallback((variant: AppStore['products'][number]['variants'][number]) => {
+    if (currentBranchId === 'all') {
+      if (variant.availableItems && Array.isArray(variant.availableItems)) {
+        return variant.availableItems.length;
+      }
+      return Math.max(0, Number(variant.quantity) || 0);
+    }
+
+    const branchQuantity = variant.branchStock?.[currentBranchId];
+    if (typeof branchQuantity === 'number') {
+      return Math.max(0, branchQuantity);
+    }
+
+    if (!variant.branchStock || Object.keys(variant.branchStock).length === 0) {
+      if (variant.availableItems && Array.isArray(variant.availableItems)) {
+        return variant.availableItems.length;
+      }
+      return Math.max(0, Number(variant.quantity) || 0);
+    }
+
+    return 0;
+  }, [currentBranchId]);
 
 
 
@@ -219,33 +254,87 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
       return result;
   }, [sales, currentBranchId]);
 
+  const dashboardSales = useMemo(
+    () =>
+      branchSales.filter(
+        (sale) =>
+          sale.type !== 'Debt Payment' &&
+          sale.type !== 'Internal Use' &&
+          sale.type !== 'Damage' &&
+          Number.isFinite(Number(sale.totalAmount))
+      ),
+    [branchSales]
+  );
+
   // Filter customers by branch
   const branchCustomers = useMemo(() => {
-      return currentBranchId === 'all' ? customers : customers.filter(c => c.branchId === currentBranchId);
-  }, [customers, currentBranchId]);
+      if (currentBranchId === 'all') {
+        return customers;
+      }
+
+      const customerIdsFromBranchSales = new Set(
+        sales
+          .filter((sale) => sale.branchId === currentBranchId && sale.customerId)
+          .map((sale) => sale.customerId as string)
+      );
+
+      return customers.filter(
+        (customer) => customer.branchId === currentBranchId || customerIdsFromBranchSales.has(customer.id)
+      );
+  }, [customers, currentBranchId, sales]);
 
   // Filter users by branch
   const branchUsers = useMemo(() => {
-      return currentBranchId === 'all' ? users : users.filter(u => u.branchId === currentBranchId || !u.branchId);
+      if (currentBranchId === 'all') {
+        return users;
+      }
+
+      return users.filter((user) => {
+        if (user.branchScopeType === 'global') {
+          return true;
+        }
+
+        if (Array.isArray(user.branchIds) && user.branchIds.includes(currentBranchId)) {
+          return true;
+        }
+
+        return user.branchId === currentBranchId;
+      });
   }, [users, currentBranchId]);
 
   // --- Metrics Calculation ---
   
   // 1. Low Stock Items (defensive reads)
   const lowStockItems = useMemo(() => {
-    const prds = products ?? [];
+    const prds = (products ?? []).filter(p => p?.archived !== true);
     return prds.flatMap(p => p?.variants ?? [])
       .filter(v => v != null)
       .filter(v => {
-        const stock = currentBranchId === 'all' ? (v?.quantity ?? 0) : (v?.branchStock?.[currentBranchId] ?? 0);
-        return stock < appSettings.inventory.lowStockThreshold;
+        const stock = getBranchAwareVariantStock(v);
+        return stock > 0 && stock < appSettings.inventory.lowStockThreshold;
       }).length;
-  }, [products, currentBranchId, appSettings.inventory.lowStockThreshold]);
+  }, [products, getBranchAwareVariantStock, appSettings.inventory.lowStockThreshold]);
   
   // 2. Total Products (defensive reads)
   const totalVariants = useMemo(() => {
-    return (products ?? []).reduce((acc, p) => acc + ((p?.variants?.length) ?? 0), 0);
-  }, [products]);
+    return (products ?? [])
+      .filter((product) => product?.archived !== true)
+      .reduce((acc, product) => {
+        const branchVisibleVariants = (product?.variants ?? []).filter((variant) => {
+          if (currentBranchId === 'all') {
+            return true;
+          }
+
+          if (!variant.branchStock || Object.keys(variant.branchStock).length === 0) {
+            return true;
+          }
+
+          return (variant.branchStock?.[currentBranchId] ?? 0) > 0;
+        });
+
+        return acc + branchVisibleVariants.length;
+      }, 0);
+  }, [products, currentBranchId]);
 
 
 
@@ -259,8 +348,8 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
   const activeWarranties = useMemo(() => {
       const now = new Date();
       let count = 0;
-      branchSales.forEach(sale => {
-          if(sale.type === 'Sale') {
+      dashboardSales.forEach(sale => {
+          if(sale.type === 'Sale' && sale.fulfillmentStatus === 'Delivered') {
               sale.items.forEach(item => {
                   if(item.warranty && !item.warranty.toLowerCase().includes('lifetime')) {
                       const twoYearsAgo = new Date();
@@ -273,7 +362,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
           }
       })
       return count;
-  }, [branchSales]);
+  }, [dashboardSales]);
 
 
 
@@ -281,19 +370,22 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
 
   // 7. Total Sales Revenue
   const totalSalesRevenue = useMemo(() => {
-    return branchSales.reduce((sum, sale) => sum + sale.totalAmount, 0);
-  }, [branchSales]);
+    return dashboardSales.reduce((sum, sale) => sum + toFiniteNumber(sale.totalAmount), 0);
+  }, [dashboardSales]);
 
   // 8. Today's Sales
   const todaysSales = useMemo(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    return branchSales.filter(sale => {
-      const saleDate = new Date(sale.date);
+    return dashboardSales.filter(sale => {
+      const saleDate = parseSaleDate(sale.date);
+      if (!saleDate) {
+        return false;
+      }
       saleDate.setHours(0, 0, 0, 0);
       return saleDate.getTime() === today.getTime();
-    }).reduce((sum, sale) => sum + sale.totalAmount, 0);
-  }, [branchSales]);
+    }).reduce((sum, sale) => sum + toFiniteNumber(sale.totalAmount), 0);
+  }, [dashboardSales]);
 
   // 9. Weekly Sales Trend
   const weeklySalesTrend = useMemo(() => {
@@ -312,11 +404,11 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
     }
     
     // Calculate actual sales
-    branchSales.forEach(sale => {
-      const saleDate = new Date(sale.date);
-      if (saleDate >= sevenDaysAgo) {
+    dashboardSales.forEach(sale => {
+      const saleDate = parseSaleDate(sale.date);
+      if (saleDate && saleDate >= sevenDaysAgo && saleDate <= today) {
         const dateString = saleDate.toLocaleDateString(undefined, { weekday: 'short' });
-        dailySales[dateString] = (dailySales[dateString] || 0) + sale.totalAmount;
+        dailySales[dateString] = (dailySales[dateString] || 0) + toFiniteNumber(sale.totalAmount);
       }
     });
     
@@ -324,7 +416,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
       day,
       amount: Number(amount.toFixed(2))
     }));
-  }, [branchSales]);
+  }, [dashboardSales]);
 
   // 11. Customer Count
   const customerCount = useMemo(() => {
@@ -339,7 +431,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
   // 13. Sales Forecast
   const salesForecast = useMemo(() => {
     // Only generate forecast if we have sales data
-    if (!branchSales || branchSales.length === 0) {
+    if (!dashboardSales || dashboardSales.length === 0) {
       // Return empty forecast or simple forecast for the next 7 days
       const forecast = [];
       const today = new Date();
@@ -353,8 +445,8 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
       }
       return forecast;
     }
-    return forecastSales(branchSales, 7);
-  }, [branchSales]);
+    return forecastSales(dashboardSales, 7);
+  }, [dashboardSales]);
 
   // 14. Inventory Health (Pie Chart)
   const inventoryHealthData = useMemo(() => {
@@ -367,11 +459,11 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
       let lowStock = 0;
       let outOfStock = 0;
 
-      products.forEach(p => {
+      products.filter(p => p?.archived !== true).forEach(p => {
           if (!p || !p.variants) return;
           p.variants.forEach(v => {
               if (!v) return;
-              const stock = currentBranchId === 'all' ? v.quantity : (v.branchStock?.[currentBranchId] || 0);
+              const stock = getBranchAwareVariantStock(v);
               if (stock === 0) {
                   outOfStock++;
               } else if (stock < appSettings.inventory.lowStockThreshold) {
@@ -387,14 +479,18 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
           { name: 'Low Stock', value: lowStock, color: '#f59e0b' },
           { name: 'Out of Stock', value: outOfStock, color: '#ef4444' }
       ].filter(d => d.value > 0);
-  }, [products, currentBranchId, appSettings.inventory.lowStockThreshold]);
+  }, [products, getBranchAwareVariantStock, appSettings.inventory.lowStockThreshold]);
 
   // 15. Recent Sales
   const recentSales = useMemo(() => {
-    return [...branchSales]
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+    return [...dashboardSales]
+      .sort((a, b) => {
+        const dateA = parseSaleDate(a.date)?.getTime() ?? 0;
+        const dateB = parseSaleDate(b.date)?.getTime() ?? 0;
+        return dateB - dateA;
+      })
       .slice(0, 5);
-  }, [branchSales]);
+  }, [dashboardSales]);
 
   return (
     <div className="space-y-6">
@@ -430,29 +526,19 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
             <StatCard 
               title="Today's Sales" 
-              value={loading ? '$0' : todaysSales.toLocaleString(undefined, {
-                style: 'currency',
-                currency: 'USD',
-                minimumFractionDigits: 0,
-                maximumFractionDigits: 0
-              })} 
+              value={loading ? formatMoney(0, currencyConfig) : formatMoney(todaysSales, currencyConfig)} 
               icon={<Icon name="banknote" size={24} />} 
               color="bg-green-100 text-green-600 dark:bg-green-900/20 dark:text-green-400" 
               trend="up"
-              trendValue="+12% from yesterday"
+              trendValue="Current day"
               loading={loading}
             />
             <StatCard 
               title="Total Revenue" 
-              value={loading ? '$0' : totalSalesRevenue.toLocaleString(undefined, {
-                style: 'currency',
-                currency: 'USD',
-                minimumFractionDigits: 0,
-                maximumFractionDigits: 0
-              })} 
+              value={loading ? formatMoney(0, currencyConfig) : formatMoney(totalSalesRevenue, currencyConfig)} 
               icon={<Icon name="chart-bar" size={24} />} 
               color="bg-blue-100 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400" 
-              subtitle="This month"
+              subtitle={currentBranchId === 'all' ? 'All recorded sales' : 'Current branch sales'}
               loading={loading}
             />
             <StatCard 
@@ -475,122 +561,15 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
             />
         </div>
 
-        {/* Charts Section */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Sales Trend Chart */}
-            <motion.div
-              initial={{ opacity: 0, x: -20 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: 0.5, delay: 0.2 }}
-              className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700"
-            >
-                <div className="flex justify-between items-center mb-6">
-                    <h3 className="font-bold text-slate-800 dark:text-white">Weekly Sales Trend</h3>
-                    <button onClick={() => setCurrentView && setCurrentView('financials')} className="text-sm text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">View Report</button>
-                </div>
-                <div className="h-72 w-full" style={{ minHeight: "288px", minWidth: "300px" }}>
-                    {loading ? (
-                      <div className="flex items-center justify-center h-full">
-                        <Skeleton height={250} width="100%" />
-                      </div>
-                     ) : weeklySalesTrend && weeklySalesTrend.length > 0 ? (
-                       <ResponsiveContainer width="100%" height={288}>
-                         <AreaChart data={weeklySalesTrend}>
-                             <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" strokeOpacity={0.5} vertical={false} />
-                             <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: '#94a3b8' }} />
-                             <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8' }} tickFormatter={(value) => `$${value/1000}k`} />
-                             <Tooltip
-                               content={<CustomTooltip />}
-                               contentStyle={{
-                                 backgroundColor: 'white',
-                                 borderRadius: '0.5rem',
-                                 border: '1px solid #e2e8f0',
-                                 boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)'
-                               }}
-                             />
-                             <Area
-                               type="monotone"
-                               dataKey="amount"
-                               stroke="#4f46e5"
-                               fill="url(#colorUv)"
-                               strokeWidth={2}
-                               activeDot={{ r: 6, fill: '#4f46e5' }}
-                             />
-                             <defs>
-                                 <linearGradient id="colorUv" x1="0" y1="0" x2="0" y2="1">
-                                     <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.2}/>
-                                     <stop offset="95%" stopColor="#4f46e5" stopOpacity={0}/>
-                                 </linearGradient>
-                             </defs>
-                         </AreaChart>
-                       </ResponsiveContainer>
-                    ) : (
-                      <div className="flex items-center justify-center h-full">
-                        <p className="text-slate-500 dark:text-slate-400">No sales data available</p>
-                      </div>
-                    )}
-                </div>
-            </motion.div>
-
-            {/* Inventory Health Chart */}
-            <motion.div
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: 0.5, delay: 0.4 }}
-              className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700"
-            >
-                <div className="flex justify-between items-center mb-6">
-                    <h3 className="font-bold text-slate-800 dark:text-white">Inventory Health</h3>
-                    <button onClick={() => setCurrentView && setCurrentView('inventory')} className="text-sm text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">Manage Inventory</button>
-                </div>
-                <div className="h-72 w-full" style={{ minHeight: "288px", minWidth: "300px" }}>
-                    {loading ? (
-                      <div className="flex items-center justify-center h-full">
-                        <Skeleton height={250} width="100%" circle />
-                      </div>
-                     ) : inventoryHealthData && inventoryHealthData.length > 0 ? (
-                       <ResponsiveContainer width="100%" height={288}>
-                         <PieChart>
-                             <Pie
-                                 data={inventoryHealthData}
-                                 cx="50%"
-                                 cy="50%"
-                                 innerRadius={60}
-                                 outerRadius={80}
-                                 paddingAngle={5}
-                                 dataKey="value"
-                             >
-                                 {inventoryHealthData.map((entry, index) => (
-                                     <Cell key={`cell-${index}`} fill={entry.color} strokeWidth={0} />
-                                 ))}
-                             </Pie>
-                              <Tooltip
-                                content={<InventoryTooltip />}
-                               contentStyle={{
-                                 backgroundColor: 'white',
-                                 borderRadius: '0.5rem',
-                                 border: '1px solid #e2e8f0',
-                                 boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)'
-                               }}
-                             />
-                             <Legend
-                               layout="vertical"
-                               verticalAlign="middle"
-                               align="right"
-                               formatter={(value) => (
-                                 <span className="text-slate-600 dark:text-slate-300 text-sm">{value}</span>
-                               )}
-                             />
-                         </PieChart>
-                       </ResponsiveContainer>
-                    ) : (
-                      <div className="flex items-center justify-center h-full">
-                        <p className="text-slate-500 dark:text-slate-400">No inventory data available</p>
-                      </div>
-                    )}
-                </div>
-            </motion.div>
-        </div>
+        <Suspense fallback={<DashboardChartsFallback />}>
+          <DashboardCharts
+            inventoryHealthData={inventoryHealthData}
+            loading={loading}
+            salesForecast={salesForecast}
+            setCurrentView={setCurrentView}
+            weeklySalesTrend={weeklySalesTrend}
+          />
+        </Suspense>
 
         {/* Additional Metrics Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
@@ -646,31 +625,41 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
                         title: 'Date',
                         dataIndex: 'date',
                         key: 'date',
-                        render: (date: Date) => (
-                            <span className="text-slate-500 dark:text-slate-400">
-                                {new Date(date).toLocaleDateString()}
-                            </span>
-                        ),
+                        render: (date: Date) => {
+                            const parsedDate = parseSaleDate(date);
+                            return (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                    {parsedDate ? parsedDate.toLocaleDateString() : 'Invalid date'}
+                                </span>
+                            );
+                        },
                     }, {
                         title: 'Amount',
                         dataIndex: 'totalAmount',
                         key: 'amount',
                         render: (amount: number) => (
                             <span className="font-medium">
-                                {amount.toLocaleString(undefined, {
-                                    style: 'currency',
-                                    currency: 'USD',
-                                    minimumFractionDigits: 0,
-                                    maximumFractionDigits: 0
-                                })}
+                                {formatMoney(amount, currencyConfig)}
                             </span>
                         ),
                     }, {
+                        dataIndex: 'fulfillmentStatus',
                         title: 'Status',
                         key: 'status',
-                        render: () => (
-                            <Tag color="green" className="text-xs font-medium">
-                                Completed
+                        render: (status: string, record: SaleTransaction) => (
+                            <Tag
+                                color={
+                                    record.type === 'Return'
+                                        ? 'orange'
+                                        : status === 'Delivered'
+                                            ? 'green'
+                                            : status === 'Cancelled'
+                                                ? 'red'
+                                                : 'blue'
+                                }
+                                className="text-xs font-medium"
+                            >
+                                {record.type === 'Return' ? 'Return' : status || 'Pending'}
                             </Tag>
                         ),
                     }]}
@@ -703,39 +692,6 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
             </div>
         </div>
 
-        {/* Sales Forecast */}
-        <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-            <div className="flex justify-between items-center mb-6">
-                <h3 className="font-bold text-slate-800 dark:text-white">Sales Forecast</h3>
-                <Button type="link" className="text-sm text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer h-auto p-0" onClick={() => setCurrentView && setCurrentView('financials')}>View Analytics</Button>
-            </div>
-            <div className="h-72 w-full" style={{ minHeight: "288px", minWidth: "300px" }}>
-                {loading ? (
-                  <div className="flex items-center justify-center h-full">
-                    <Skeleton height={250} width="100%" />
-                  </div>
-                 ) : salesForecast && salesForecast.length > 0 && salesForecast.some(item => item.predictedRevenue > 0) ? (
-                   <ResponsiveContainer width="100%" height={288} minWidth={300} minHeight={250}>
-                     <BarChart data={salesForecast}>
-                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" strokeOpacity={0.5} vertical={false} />
-                         <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fill: '#94a3b8' }} />
-                         <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8' }} tickFormatter={(value) => `$${value/1000}k`} />
-                         <Tooltip content={<CustomTooltip />} />
-                         <Bar
-                           dataKey="predictedRevenue"
-                           fill="#818cf8"
-                           radius={[4, 4, 0, 0]}
-                         />
-                     </BarChart>
-                   </ResponsiveContainer>
-                ) : (
-                  <div className="flex items-center justify-center h-full">
-                    <p className="text-slate-500 dark:text-slate-400">No forecast data available</p>
-                  </div>
-                )}
-            </div>
-        </div>
-
         {/* Recent Sales Activity - replaces missing activity logs */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
@@ -748,7 +704,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
             <Button type="link" className="text-sm text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer h-auto p-0" onClick={() => setCurrentView && setCurrentView('pos')}>View All Sales</Button>
           </div>
           <div className="space-y-4">
-            {branchSales.slice(0, 4).map((sale) => (
+            {recentSales.slice(0, 4).map((sale) => (
               <div key={sale.id} className="flex items-start gap-4 p-4 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
                 <div className="p-2 bg-indigo-100 dark:bg-indigo-900/20 rounded-lg text-indigo-600 dark:text-indigo-400">
                   <Icon name="package" size={20} className="h-5 w-5" />
@@ -757,7 +713,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
                   <h4 className="font-medium text-slate-900 dark:text-white">New sale completed</h4>
                   <p className="text-sm text-slate-500 dark:text-slate-400">Order #{sale.id?.substring(0, 8) || 'N/A'} from {sale.customerName || 'Walk-in'} • {formatDate(new Date(sale.date))}</p>
                 </div>
-                <span className="text-sm font-medium text-slate-900 dark:text-white">{formatCurrency(sale.totalAmount)}</span>
+                <span className="text-sm font-medium text-slate-900 dark:text-white">{formatMoney(sale.totalAmount, currencyConfig)}</span>
               </div>
             ))}
           </div>
@@ -779,32 +735,28 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
                 <SummaryCard 
                     title="Total Products" 
                     value={totalVariants.toString()} 
-                    change="+5%" 
-                    trend="up" 
+                    detail="Catalog snapshot" 
                     icon={<Icon name="package" size={24} />} 
                     color="bg-blue-100 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400" 
                 />
                 <SummaryCard 
                     title="Low Stock Items" 
                     value={lowStockItems.toString()} 
-                    change="-2" 
-                    trend="down" 
+                    detail="Needs restock" 
                     icon={<Icon name="exclamation" size={24} />} 
                     color="bg-amber-100 text-amber-600 dark:bg-amber-900/20 dark:text-amber-400" 
                 />
                 <SummaryCard 
                     title="Pending Tasks" 
-                    value="N/A" 
-                    change="N/A" 
-                    trend="down" 
-                    icon={<Icon name="clipboard-list" size={24} />} 
-                    color="bg-slate-100 text-slate-400 dark:bg-slate-700 dark:text-slate-500" 
+                    value={pendingTasks.toString()} 
+                    detail="Open task count" 
+                    icon={<Icon name="clipboard-list" size={24} />}
+                    color="bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300" 
                 />
                 <SummaryCard 
                     title="Active Warranties" 
                     value={activeWarranties.toString()} 
-                    change="+7" 
-                    trend="up" 
+                    detail="Delivered sale coverage" 
                     icon={<Icon name="package" size={24} />} 
                     color="bg-green-100 text-green-600 dark:bg-green-900/20 dark:text-green-400" 
                 />
@@ -836,19 +788,16 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
 const SummaryCard: React.FC<{ 
   title: string; 
   value: string; 
-  change: string; 
-  trend: 'up' | 'down'; 
+  detail: string;
   icon: React.ReactNode; 
   color: string; 
-}> = ({ title, value, change, trend, icon, color }) => (
+}> = ({ title, value, detail, icon, color }) => (
   <div className="bg-[var(--color-surface)] p-5 rounded-xl shadow-sm border border-[var(--color-border)]">
     <div className="flex justify-between items-start">
       <div>
         <p className="text-sm text-[var(--color-text-secondary)]">{title}</p>
         <p className="text-2xl font-bold text-[var(--color-text)] mt-1">{value}</p>
-        <p className={`text-xs mt-2 ${trend === 'up' ? 'text-[var(--color-success)]' : 'text-[var(--color-error)]'}`}>
-          {trend === 'up' ? '↗' : '↘'} {change}
-        </p>
+        <p className="text-xs mt-2 text-[var(--color-text-secondary)]">{detail}</p>
       </div>
       <div className={`p-3 rounded-full ${color}`}>
         {icon}
