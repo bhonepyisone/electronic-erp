@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+node scripts/secret-scan.cjs
+status=$?
+if [ $status -ne 0 ]; then
+  echo "pre-push: blocked by secret scan"
+  exit $status
+fi
+exit 0
