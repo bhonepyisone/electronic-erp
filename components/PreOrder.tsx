@@ -3,6 +3,7 @@ import { useAppStore } from '../hooks/useAppStore';
 import type { PreOrder as PreOrderType, PreOrderItem, Product, Customer } from '../types';
 import { preorderValidation, preorderCalculations, preorderStatusChecks, preorderFormatting } from '../utils/preorderUtils';
 import { ChevronDown, Plus, Trash2, DollarSign, Clock, CheckCircle, XCircle } from 'lucide-react';
+import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 
 interface PreOrderFormState {
     customerId: string;
@@ -53,6 +54,13 @@ export default function PreOrder() {
         const matchesStatus = filterStatus === 'all' || po.status === filterStatus;
         return matchesSearch && matchesStatus;
     });
+    const clearFilters = () => {
+        setSearchTerm('');
+        setFilterStatus('all');
+    };
+    const activeFilterCount =
+        (searchTerm.trim() ? 1 : 0) +
+        (filterStatus !== 'all' ? 1 : 0);
 
     // Calculate pre-order totals
     const calculatePreOrderTotal = (items: PreOrderItem[]) => {
@@ -244,29 +252,44 @@ export default function PreOrder() {
             {activeTab === 'list' && (
                 <div className="space-y-4">
                     {/* Search & Filter */}
-                    <div className="flex gap-2 bg-white p-4 rounded-lg border border-slate-200">
-                        <input
-                            type="text"
-                            placeholder="Search by ID, customer name, email, phone..."
-                            value={searchTerm}
-                            onChange={(e) => setSearchTerm(e.target.value)}
-                            className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                        />
-                        <select
-                            value={filterStatus}
-                            onChange={(e) => setFilterStatus(e.target.value)}
-                            className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                        >
-                            <option value="all">All Status</option>
-                            <option value="pending">Pending</option>
-                            <option value="confirmed">Confirmed</option>
-                            <option value="partial_paid">Partially Paid</option>
-                            <option value="paid">Paid</option>
-                            <option value="stock_arrived">Stock Arrived</option>
-                            <option value="fulfilled">Fulfilled</option>
-                            <option value="cancelled">Cancelled</option>
-                        </select>
-                    </div>
+                    <CompactFilterBar
+                        title="Pre-Order Filters"
+                        subtitle="Use the shared compact pattern for searching and narrowing pre-order status."
+                        onReset={clearFilters}
+                        resetLabel="Reset Filters"
+                        activeFilterCount={activeFilterCount}
+                        summary={(
+                            <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-900/70 dark:text-slate-300">
+                                {filteredPreOrders.length} results
+                            </div>
+                        )}
+                    >
+                        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                            <CompactFilterField label="Search" className="md:col-span-2">
+                                <CompactFilterInput
+                                    type="text"
+                                    placeholder="Search by ID, customer name, email, phone..."
+                                    value={searchTerm}
+                                    onChange={(e) => setSearchTerm(e.target.value)}
+                                />
+                            </CompactFilterField>
+                            <CompactFilterField label="Status">
+                                <CompactFilterSelect
+                                    value={filterStatus}
+                                    onChange={(e) => setFilterStatus(e.target.value)}
+                                >
+                                    <option value="all">All Status</option>
+                                    <option value="pending">Pending</option>
+                                    <option value="confirmed">Confirmed</option>
+                                    <option value="partial_paid">Partially Paid</option>
+                                    <option value="paid">Paid</option>
+                                    <option value="stock_arrived">Stock Arrived</option>
+                                    <option value="fulfilled">Fulfilled</option>
+                                    <option value="cancelled">Cancelled</option>
+                                </CompactFilterSelect>
+                            </CompactFilterField>
+                        </div>
+                    </CompactFilterBar>
 
                     {/* Pre-Orders List */}
                     <div className="space-y-2">
@@ -549,7 +572,9 @@ export default function PreOrder() {
                         <div>
                             <h3 className="font-bold text-slate-800 mb-2">Payment History</h3>
                             <div className="space-y-2">
-                                {selectedPreOrder.paymentHistory.map((payment, idx) => (
+                                {[...selectedPreOrder.paymentHistory]
+                                    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                                    .map((payment, idx) => (
                                     <div key={idx} className="bg-slate-50 p-3 rounded-lg flex justify-between items-center">
                                         <div>
                                             <p className="font-semibold text-sm">${payment.amount.toFixed(2)}</p>

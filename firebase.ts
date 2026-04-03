@@ -1,7 +1,11 @@
 
 import { initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentSingleTabManager,
+} from "firebase/firestore";
 
 // These variables should be set in your .env.local file or deployment configuration
 // VITE_FIREBASE_API_KEY=...
@@ -49,7 +53,16 @@ if (isApiKeyValid) {
   try {
     app = initializeApp(firebaseConfig);
     auth = getAuth(app);
-    db = getFirestore(app);
+    // Use long-polling fallback detection to avoid production listener failures
+    // in restrictive networks/browsers where the default WebChannel transport
+    // can error and leave collections appearing empty.
+    db = initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+      useFetchStreams: false,
+      localCache: persistentLocalCache({
+        tabManager: persistentSingleTabManager(),
+      }),
+    });
   } catch (error) {
     console.error('Firebase initialization failed:', error);
     

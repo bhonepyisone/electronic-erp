@@ -1,10 +1,18 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { Suspense, useState, useMemo, useEffect } from 'react';
 import type { AppStore, TaxReport } from '../types';
 import { Table, Button, Tag } from 'antd';
 import type { TableProps } from 'antd';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell } from 'recharts';
 import { formatCurrencyByCode } from '../utils/currencyUtils';
 import CompactTabs from './CompactTabs';
+import UniversalLoader from './UniversalLoader';
+
+const FinancialChart = React.lazy(() => import('./FinancialChart'));
+
+const ChartFallback = () => (
+    <div className="flex h-72 items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/30">
+        <UniversalLoader size="md" label={null} />
+    </div>
+);
 
 type TaxReportingTab = 'Overview' | 'Reports' | 'Filing' | 'Settings';
 
@@ -231,24 +239,20 @@ const TaxOverview: React.FC<{ store: AppStore }> = ({ store }) => {
             <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
                 <h2 className="text-lg font-semibold mb-4 text-slate-800 dark:text-white">Financial Overview</h2>
                 <div className="h-72">
-                    <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={monthlyData}>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128, 128, 128, 0.2)" />
-                            <XAxis 
-                                dataKey="period" 
-                                tick={{ fill: 'currentColor' }}
-                            />
-                            <YAxis tick={{ fill: 'currentColor' }} />
-                            <Tooltip 
-                                contentStyle={{ backgroundColor: 'rgba(31, 41, 55, 0.8)', borderColor: 'rgba(128, 128, 128, 0.5)', color: 'white' }} 
-                                formatter={(value: any) => formatCurrencyByCode(Number(value), baseCurrency, 2)} 
-                            />
-                            <Legend />
-                            <Bar dataKey="revenue" name="Revenue" fill="#10b981" />
-                            <Bar dataKey="tax" name="Tax" fill="#f59e0b" />
-                            <Bar dataKey="expenses" name="Expenses" fill="#ef4444" />
-                        </BarChart>
-                    </ResponsiveContainer>
+                    <Suspense fallback={<ChartFallback />}>
+                        <FinancialChart
+                            type="bar"
+                            data={monthlyData}
+                            xDataKey="period"
+                            bars={[
+                                { dataKey: 'revenue', name: 'Revenue', fill: '#10b981' },
+                                { dataKey: 'tax', name: 'Tax', fill: '#f59e0b' },
+                                { dataKey: 'expenses', name: 'Expenses', fill: '#ef4444' },
+                            ]}
+                            tooltipFormatter={(value: any) => formatCurrencyByCode(Number(value), baseCurrency, 2)}
+                            height={288}
+                        />
+                    </Suspense>
                 </div>
             </div>
             

@@ -1,5 +1,5 @@
 // Product Service
-import { createSubscription } from './core.service';
+import { createSubscription, fetchCollectionOnce } from './core.service';
 import type { Product } from '../../types';
 
 export const subscribeToProducts = (
@@ -30,5 +30,18 @@ export const subscribeToPublicProducts = (
     'createdAt',
     'desc',
     undefined
+  );
+};
+
+export const fetchProductsOnce = (
+  branchId?: string,
+  orderByField: string = 'createdAt',
+  orderByDirection: 'asc' | 'desc' = 'desc'
+) => {
+  return fetchCollectionOnce<Product>(
+    'products',
+    orderByField,
+    orderByDirection,
+    branchId
   );
 };

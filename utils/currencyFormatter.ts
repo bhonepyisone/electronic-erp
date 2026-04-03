@@ -12,6 +12,29 @@ export interface CurrencyConfig {
   decimalSeparator: string;       // ".", ","
 }
 
+const CURRENCY_DEFAULTS_BY_CODE: Record<string, Partial<CurrencyConfig>> = {
+  USD: { symbol: '$', position: 'prefix', decimalPlaces: 2, thousandSeparator: ',', decimalSeparator: '.' },
+  EUR: { symbol: '€', position: 'prefix', decimalPlaces: 2, thousandSeparator: '.', decimalSeparator: ',' },
+  GBP: { symbol: '£', position: 'prefix', decimalPlaces: 2, thousandSeparator: ',', decimalSeparator: '.' },
+  THB: { symbol: '฿', position: 'prefix', decimalPlaces: 2, thousandSeparator: ',', decimalSeparator: '.' },
+  JPY: { symbol: '¥', position: 'prefix', decimalPlaces: 0, thousandSeparator: ',', decimalSeparator: '.' },
+  MMK: { symbol: 'Ks', position: 'prefix', decimalPlaces: 0, thousandSeparator: ',', decimalSeparator: '.' },
+  SGD: { symbol: 'S$', position: 'prefix', decimalPlaces: 2, thousandSeparator: ',', decimalSeparator: '.' },
+  CAD: { symbol: 'CA$', position: 'prefix', decimalPlaces: 2, thousandSeparator: ',', decimalSeparator: '.' },
+  AUD: { symbol: 'A$', position: 'prefix', decimalPlaces: 2, thousandSeparator: ',', decimalSeparator: '.' },
+  CNY: { symbol: '¥', position: 'prefix', decimalPlaces: 2, thousandSeparator: ',', decimalSeparator: '.' },
+  INR: { symbol: '₹', position: 'prefix', decimalPlaces: 2, thousandSeparator: ',', decimalSeparator: '.' },
+};
+
+const FALLBACK_CURRENCY_CONFIG: CurrencyConfig = {
+  code: 'USD',
+  symbol: '$',
+  position: 'prefix',
+  decimalPlaces: 2,
+  thousandSeparator: ',',
+  decimalSeparator: '.',
+};
+
 /**
  * Format a currency amount based on the provided configuration
  * @param amount - The amount to format
@@ -89,6 +112,31 @@ export const getCurrencyConfigFromSettings = (appSettings: any): CurrencyConfig 
     decimalSeparator: '.'
   };
 };
+
+export const getCurrencyConfigByCode = (
+  currencyCode: string,
+  overrides: Partial<CurrencyConfig> = {}
+): CurrencyConfig => {
+  const normalizedCode = currencyCode || FALLBACK_CURRENCY_CONFIG.code;
+  const codeDefaults = CURRENCY_DEFAULTS_BY_CODE[normalizedCode] || {};
+
+  return {
+    ...FALLBACK_CURRENCY_CONFIG,
+    ...codeDefaults,
+    ...overrides,
+    code: overrides.code || normalizedCode,
+    symbol: overrides.symbol || codeDefaults.symbol || FALLBACK_CURRENCY_CONFIG.symbol,
+    position: overrides.position || codeDefaults.position || FALLBACK_CURRENCY_CONFIG.position,
+    decimalPlaces: overrides.decimalPlaces ?? codeDefaults.decimalPlaces ?? FALLBACK_CURRENCY_CONFIG.decimalPlaces,
+    thousandSeparator: overrides.thousandSeparator || codeDefaults.thousandSeparator || FALLBACK_CURRENCY_CONFIG.thousandSeparator,
+    decimalSeparator: overrides.decimalSeparator || codeDefaults.decimalSeparator || FALLBACK_CURRENCY_CONFIG.decimalSeparator,
+  };
+};
+
+export const formatCurrencyFromSettings = (
+  amount: number,
+  appSettings: any
+): string => formatCurrency(amount, getCurrencyConfigFromSettings(appSettings));
 
 /**
  * Format currency with default settings (for backward compatibility)

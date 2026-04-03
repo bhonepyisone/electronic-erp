@@ -344,6 +344,60 @@ const CustomerProfile: React.FC<{  customer: Customer;
                               }}
                           />
                       </div>
+
+                      {/* Banking Info */}
+                      <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-6">
+                          <div className="flex justify-between items-start mb-4">
+                              <div>
+                                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">Banking Info</h3>
+                                  <p className="text-sm text-slate-500">Saved payment methods and bank accounts.</p>
+                              </div>
+                          </div>
+                          <div className="space-y-4">
+                              <div>
+                                  <p className="text-xs font-semibold uppercase text-slate-500 mb-2">Payment Methods</p>
+                                  {(customer.paymentMethods && customer.paymentMethods.length > 0) ? (
+                                      <div className="space-y-2">
+                                          {customer.paymentMethods.map((method) => (
+                                              <div key={method.id} className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm">
+                                                  <div className="flex items-center gap-2">
+                                                      <span className="font-semibold capitalize">{method.cardBrand || method.type}</span>
+                                                      <span className="text-slate-500">{method.maskedCardNumber}</span>
+                                                      <span className="text-slate-400">exp {method.expiryMonth}/{method.expiryYear}</span>
+                                                  </div>
+                                                  {method.isDefault && (
+                                                      <span className="text-xs font-bold text-green-700 bg-green-100 px-2 py-0.5 rounded-full">Default</span>
+                                                  )}
+                                              </div>
+                                          ))}
+                                      </div>
+                                  ) : (
+                                      <p className="text-sm text-slate-500">No payment methods on file.</p>
+                                  )}
+                              </div>
+                              <div>
+                                  <p className="text-xs font-semibold uppercase text-slate-500 mb-2">Bank Accounts</p>
+                                  {(customer.bankInfo && customer.bankInfo.length > 0) ? (
+                                      <div className="space-y-2">
+                                          {customer.bankInfo.map((account) => (
+                                              <div key={account.id} className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm">
+                                                  <div className="flex items-center gap-2">
+                                                      <span className="font-semibold">{account.bankName}</span>
+                                                      <span className="text-slate-500">•••• {account.accountNumber.slice(-4)}</span>
+                                                      <span className="text-slate-400">{account.accountHolder}</span>
+                                                  </div>
+                                                  {account.isDefault && (
+                                                      <span className="text-xs font-bold text-green-700 bg-green-100 px-2 py-0.5 rounded-full">Default</span>
+                                                  )}
+                                              </div>
+                                          ))}
+                                      </div>
+                                  ) : (
+                                      <p className="text-sm text-slate-500">No bank accounts on file.</p>
+                                  )}
+                              </div>
+                          </div>
+                      </div>
                   </div>
               )}
 
@@ -396,7 +450,7 @@ const CustomerProfile: React.FC<{  customer: Customer;
                   onProcessPayment(customer.id, amount, notes);
                   setIsPaymentModalOpen(false);
               }}
-              currency={getCurrencyConfigFromSettings(appSettings).symbol}
+              formatMoney={(amount) => formatCurrency(amount, getCurrencyConfigFromSettings(appSettings))}
           />
       )}
     </div>
@@ -407,8 +461,8 @@ const PaymentModal: React.FC<{
     customer: Customer;
     onClose: () => void;
     onPayment: (amount: number, notes: string) => void;
-    currency: string;
-}> = ({ customer, onClose, onPayment, currency }) => {
+    formatMoney: (amount: number) => string;
+}> = ({ customer, onClose, onPayment, formatMoney }) => {
     const [amount, setAmount] = useState('');
     const [notes, setNotes] = useState('');
 
@@ -426,7 +480,7 @@ const PaymentModal: React.FC<{
                 <h2 className="text-2xl font-bold mb-4 text-slate-900 dark:text-white">Record Payment</h2>
                 <p className="text-slate-600 dark:text-slate-400 mb-6">
                     Customer: <strong>{customer.name}</strong><br/>
-                    Outstanding: <span className="text-red-600 font-bold">{currency}{customer.creditBalance.toFixed(2)}</span>
+                    Outstanding: <span className="text-red-600 font-bold">{formatMoney(customer.creditBalance)}</span>
                 </p>
                 <form onSubmit={handleSubmit} className="space-y-4">
                     <div>

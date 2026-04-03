@@ -3,6 +3,7 @@ import { db } from '../../../firebase';
 import { doc, getDoc } from 'firebase/firestore';
 import type { User } from '../../../types';
 import { Icon } from '../../icons';
+import UniversalLoader from '../../UniversalLoader';
 
 interface UserViewProps {
   userId: string;
@@ -42,7 +43,7 @@ export const UserView: React.FC<UserViewProps> = ({ userId }) => {
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+        <UniversalLoader size="md" label={null} />
       </div>
     );
   }

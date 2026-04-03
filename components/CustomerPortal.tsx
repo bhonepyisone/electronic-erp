@@ -1,19 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { auth, db } from '../firebase';
-import { signOut, onAuthStateChanged } from 'firebase/auth';
+import { signOut, onAuthStateChanged, sendPasswordResetEmail } from 'firebase/auth';
 import { doc, getDoc, updateDoc, collection, query, where, getDocs, serverTimestamp } from 'firebase/firestore';
 import { Icon } from './icons';
 import CompactTabs from './CompactTabs';
-import type { CustomerPortalUser, SaleTransaction, AppStore } from '../types';
+import { useAppStore } from '../hooks/useAppStore';
+import type { CustomerPortalUser, SaleTransaction } from '../types';
+import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import UniversalLoader from './UniversalLoader';
 
 interface CustomerPortalProps {
-    store: AppStore;
     onLogout: () => void;
 }
 
-const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
+const CustomerPortal: React.FC<CustomerPortalProps> = ({ onLogout }) => {
     const navigate = useNavigate();
+    const store = useAppStore();
     const { companyInfo } = store;
     const [customer, setCustomer] = useState<CustomerPortalUser | null>(null);
     const [loading, setLoading] = useState(true);
@@ -34,6 +37,15 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
         address: ''
     });
     const [orders, setOrders] = useState<SaleTransaction[]>([]);
+    const currencyConfig = getCurrencyConfigFromSettings(store.appSettings);
+    const formatMoney = (amount: number) => formatCurrency(amount, currencyConfig);
+    const totalSpent = orders.reduce((sum, order) => sum + order.totalAmount, 0);
+    const totalOrders = orders.length;
+    const lastOrderDate = totalOrders > 0 ? new Date(orders[0].date).toLocaleDateString() : 'No orders yet';
+    const formattedTags = (customer?.tags && customer.tags.length > 0) ? customer.tags.join(', ') : 'None';
+    const customerTypeLabel = customer?.type === 'wholesale' ? 'Wholesale' : 'Retail';
+    const bankInfoEntries = customer?.bankInfo ?? [];
+    const paymentMethodCount = customer?.paymentMethods?.length ?? 0;
 
     // Auto-sync company info from Firestore on mount
     useEffect(() => {
@@ -57,7 +69,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                     return;
                 }
 
-                const customerData = customerDoc.data() as CustomerPortalUser;
+                const customerData = { id: customerDoc.id, ...customerDoc.data() } as CustomerPortalUser & { id: string };
                 
                 if (customerData.status === 'blocked') {
                     await signOut(auth);
@@ -78,7 +90,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                 });
 
                 // Fetch orders by customerId or email
-                const customerIdForQuery = customerData.erpCustomerId || customerData.customerId;
+                const customerIdForQuery = customerData.id || customerData.customerId || customerData.uid;
                 const ordersQuery = query(
                     collection(db, 'sales'),
                     where('customerId', '==', customerIdForQuery)
@@ -99,8 +111,12 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                 const uniqueOrders = allOrders.filter((order, index, self) => 
                     index === self.findIndex((o) => o.id === order.id)
                 );
-                
-                setOrders(uniqueOrders as SaleTransaction[]);
+
+                const sortedOrders = [...uniqueOrders].sort(
+                    (a, b) => new Date((b as SaleTransaction).date).getTime() - new Date((a as SaleTransaction).date).getTime()
+                );
+
+                setOrders(sortedOrders as SaleTransaction[]);
 
             } catch (error) {
                 console.error('Error loading customer:', error);
@@ -118,28 +134,27 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
         navigate('/login');
     };
 
+    const handlePasswordReset = async () => {
+        if (!customer?.email) return;
+        try {
+            await sendPasswordResetEmail(auth, customer.email);
+            alert('Password reset email sent. Please check your inbox.');
+        } catch (error) {
+            console.error('Error sending password reset:', error);
+            alert('Failed to send password reset email.');
+        }
+    };
+
     const handleSaveProfile = async () => {
         if (!customer) return;
 
         try {
-            // Update portal customer
-            await updateDoc(doc(db, 'customers', customer.uid), {
+            await updateDoc(doc(db, 'customers', customer.id), {
                 name: editForm.name,
                 phone: editForm.phone,
                 address: editForm.address,
                 updatedAt: serverTimestamp()
             });
-
-            // Sync to ERP customer if approved
-            if (customer.erpCustomerId || customer.status === 'approved') {
-                const erpCustomerId = customer.erpCustomerId || customer.customerId;
-                await updateDoc(doc(db, 'customers', erpCustomerId), {
-                    name: editForm.name,
-                    phone: editForm.phone,
-                    address: editForm.address,
-                    updatedAt: serverTimestamp()
-                });
-            }
 
             setCustomer(prev => prev ? {
                 ...prev,
@@ -159,7 +174,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
 
         try {
             const newCart = customer.cart.filter(item => item.productId !== productId);
-            await updateDoc(doc(db, 'customers', customer.uid), {
+            await updateDoc(doc(db, 'customers', customer.id), {
                 cart: newCart,
                 updatedAt: serverTimestamp()
             });
@@ -213,7 +228,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
             
             updatedPaymentMethods.push(newPaymentMethod);
 
-            await updateDoc(doc(db, 'customers', customer.uid), {
+            await updateDoc(doc(db, 'customers', customer.id), {
                 paymentMethods: updatedPaymentMethods,
                 updatedAt: serverTimestamp()
             });
@@ -236,7 +251,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
         try {
             const updatedPaymentMethods = customer.paymentMethods.filter(pm => pm.id !== methodId);
             
-            await updateDoc(doc(db, 'customers', customer.uid), {
+            await updateDoc(doc(db, 'customers', customer.id), {
                 paymentMethods: updatedPaymentMethods,
                 updatedAt: serverTimestamp()
             });
@@ -256,10 +271,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
     if (loading) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-900">
-                <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto"></div>
-                    <p className="mt-4 text-slate-600 dark:text-slate-400">Loading...</p>
-                </div>
+                <UniversalLoader size="lg" label="Loading..." />
             </div>
         );
     }
@@ -378,8 +390,36 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                             ) : (
                                 <div className="grid grid-cols-2 gap-4 text-sm">
                                     <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Full Name</p>
+                                        <p className="font-medium dark:text-slate-100">{customer.name}</p>
+                                    </div>
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Customer Type</p>
+                                        <p className="font-medium dark:text-slate-100">{customerTypeLabel}</p>
+                                    </div>
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Tags</p>
+                                        <p className="font-medium dark:text-slate-100">{formattedTags}</p>
+                                    </div>
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">System ID</p>
+                                        <p className="font-medium dark:text-slate-100">{customer.customerId || customer.id}</p>
+                                    </div>
+                                    <div>
                                         <p className="text-slate-500 dark:text-slate-400">Email</p>
                                         <p className="font-medium dark:text-slate-100">{customer.email}</p>
+                                    </div>
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Password</p>
+                                        <div className="flex items-center gap-2">
+                                            <span className="font-medium dark:text-slate-100">••••••••</span>
+                                            <button
+                                                onClick={handlePasswordReset}
+                                                className="text-xs text-indigo-600 hover:text-indigo-700"
+                                            >
+                                                Reset
+                                            </button>
+                                        </div>
                                     </div>
                                     <div>
                                         <p className="text-slate-500 dark:text-slate-400">Phone</p>
@@ -388,10 +428,6 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                                     <div className="col-span-2">
                                         <p className="text-slate-500 dark:text-slate-400">Address</p>
                                         <p className="font-medium dark:text-slate-100">{customer.address || 'Not provided'}</p>
-                                    </div>
-                                    <div>
-                                        <p className="text-slate-500 dark:text-slate-400">Customer ID</p>
-                                        <p className="font-medium dark:text-slate-100">{customer.customerId}</p>
                                     </div>
                                     <div>
                                         <p className="text-slate-500 dark:text-slate-400">Status</p>
@@ -403,6 +439,96 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                                             {customer.status}
                                         </span>
                                     </div>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-6">
+                                <h2 className="text-lg font-semibold mb-4">Financial Snapshot</h2>
+                                <div className="grid grid-cols-2 gap-4 text-sm">
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Credit Limit</p>
+                                        <p className="font-semibold dark:text-slate-100">{formatMoney(customer.creditLimit || 0)}</p>
+                                    </div>
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Current Balance</p>
+                                        <p className="font-semibold dark:text-slate-100">{formatMoney(customer.creditBalance || 0)}</p>
+                                    </div>
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Current Points</p>
+                                        <p className="font-semibold dark:text-slate-100">{customer.loyaltyPoints ?? 0}</p>
+                                    </div>
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Current Tier</p>
+                                        <p className="font-semibold dark:text-slate-100">{customer.loyaltyTier || 'Bronze'}</p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-6">
+                                <h2 className="text-lg font-semibold mb-4">Buying History</h2>
+                                <div className="grid grid-cols-2 gap-4 text-sm">
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Total Orders</p>
+                                        <p className="font-semibold dark:text-slate-100">{totalOrders}</p>
+                                    </div>
+                                    <div>
+                                        <p className="text-slate-500 dark:text-slate-400">Total Spent</p>
+                                        <p className="font-semibold dark:text-slate-100">{formatMoney(totalSpent)}</p>
+                                    </div>
+                                    <div className="col-span-2">
+                                        <p className="text-slate-500 dark:text-slate-400">Last Order</p>
+                                        <p className="font-semibold dark:text-slate-100">{lastOrderDate}</p>
+                                    </div>
+                                </div>
+                                <div className="mt-4">
+                                    <button
+                                        onClick={() => setActiveTab('orders')}
+                                        className="text-sm text-indigo-600 hover:text-indigo-700"
+                                    >
+                                        View all orders
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-6">
+                            <h2 className="text-lg font-semibold mb-4">Banking Info</h2>
+                            {bankInfoEntries.length === 0 && paymentMethodCount === 0 ? (
+                                <p className="text-sm text-slate-500 dark:text-slate-400">No banking info saved yet.</p>
+                            ) : (
+                                <div className="space-y-3 text-sm">
+                                    {bankInfoEntries.length > 0 && (
+                                        <div>
+                                            <p className="text-slate-500 dark:text-slate-400 mb-2">Bank Accounts</p>
+                                            <div className="space-y-2">
+                                                {bankInfoEntries.map((bank) => (
+                                                    <div key={bank.id} className="flex justify-between items-center p-3 bg-slate-50 dark:bg-slate-700/50 rounded-lg">
+                                                        <div>
+                                                            <p className="font-medium dark:text-slate-100">{bank.bankName}</p>
+                                                            <p className="text-slate-500 dark:text-slate-400">{bank.accountHolder}</p>
+                                                        </div>
+                                                        <p className="font-semibold dark:text-slate-100">{bank.accountNumber}</p>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+                                    {paymentMethodCount > 0 && (
+                                        <div className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/50 rounded-lg">
+                                            <div>
+                                                <p className="font-medium dark:text-slate-100">Payment Methods</p>
+                                                <p className="text-slate-500 dark:text-slate-400">{paymentMethodCount} saved</p>
+                                            </div>
+                                            <button
+                                                onClick={() => setActiveTab('payment')}
+                                                className="text-xs text-indigo-600 hover:text-indigo-700"
+                                            >
+                                                Manage
+                                            </button>
+                                        </div>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -447,7 +573,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                                                     <p className="text-sm text-slate-500 dark:text-slate-400">{new Date(order.date).toLocaleDateString()}</p>
                                                 </div>
                                                 <div className="text-right">
-                                                    <p className="font-semibold dark:text-slate-100">${order.totalAmount.toFixed(2)}</p>
+                                                    <p className="font-semibold dark:text-slate-100">{formatMoney(order.totalAmount)}</p>
                                                     <span className={`text-xs px-2 py-1 rounded-full ${
                                                         order.paymentStatus === 'paid' ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' :
                                                         order.paymentStatus === 'pending' ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400' :
@@ -474,16 +600,16 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="p-4 bg-slate-100 dark:bg-slate-700/50 rounded-xl">
                                     <p className="text-sm text-slate-600 dark:text-slate-400">Credit Limit</p>
-                                    <p className="text-2xl font-bold text-indigo-600">{customer.creditLimit?.toFixed(2) || '0.00'}</p>
+                                    <p className="text-2xl font-bold text-indigo-600">{formatMoney(customer.creditLimit || 0)}</p>
                                 </div>
                                 <div className="p-4 bg-slate-100 dark:bg-slate-700/50 rounded-xl">
                                     <p className="text-sm text-slate-600 dark:text-slate-400">Available Credit</p>
-                                    <p className="text-2xl font-bold text-green-600">{(customer.creditLimit - customer.creditBalance).toFixed(2)}</p>
+                                    <p className="text-2xl font-bold text-green-600">{formatMoney(customer.creditLimit - customer.creditBalance)}</p>
                                 </div>
                             </div>
                             <div className="mt-4 p-4 bg-slate-100 dark:bg-slate-700/50 rounded-xl">
                                 <p className="text-sm text-slate-600 dark:text-slate-400">Current Balance</p>
-                                <p className="text-xl font-bold text-orange-600">{customer.creditBalance?.toFixed(2) || '0.00'}</p>
+                                <p className="text-xl font-bold text-orange-600">{formatMoney(customer.creditBalance || 0)}</p>
                             </div>
                         </div>
 
@@ -492,12 +618,12 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="p-4 bg-slate-100 dark:bg-slate-700/50 rounded-xl">
                                     <p className="text-sm text-slate-600 dark:text-slate-400">Total Spent</p>
-                                    <p className="text-2xl font-bold">${orders.reduce((sum, o) => sum + o.totalAmount, 0).toFixed(2)}</p>
+                                    <p className="text-2xl font-bold">{formatMoney(totalSpent)}</p>
                                 </div>
                                 <div className="p-4 bg-slate-100 dark:bg-slate-700/50 rounded-xl">
                                     <p className="text-sm text-slate-600 dark:text-slate-400">Average Order</p>
                                     <p className="text-2xl font-bold">
-                                        ${orders.length > 0 ? (orders.reduce((sum, o) => sum + o.totalAmount, 0) / orders.length).toFixed(2) : '0.00'}
+                                        {formatMoney(totalOrders > 0 ? (totalSpent / totalOrders) : 0)}
                                     </p>
                                 </div>
                             </div>
@@ -515,7 +641,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                                                 <p className="font-medium dark:text-slate-100">Order #{order.id.slice(0, 8)}</p>
                                                 <p className="text-sm text-slate-500 dark:text-slate-400">{new Date(order.date).toLocaleDateString()}</p>
                                             </div>
-                                            <p className="font-semibold dark:text-slate-100">${order.totalAmount.toFixed(2)}</p>
+                                            <p className="font-semibold dark:text-slate-100">{formatMoney(order.totalAmount)}</p>
                                         </div>
                                     ))}
                                 </div>
@@ -746,7 +872,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                                                 </div>
                                             </div>
                                             <div className="flex items-center gap-4">
-                                                <p className="font-semibold dark:text-slate-100">${(item.price * item.quantity).toFixed(2)}</p>
+                                                <p className="font-semibold dark:text-slate-100">{formatMoney(item.price * item.quantity)}</p>
                                                 <button
                                                     onClick={() => removeFromCart(item.productId)}
                                                     className="text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
@@ -759,7 +885,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ store, onLogout }) => {
                                     
                                     <div className="pt-4 flex justify-between items-center">
                                         <div className="text-xl font-bold">
-                                            Total: ${getTotalCartAmount().toFixed(2)}
+                                            Total: {formatMoney(getTotalCartAmount())}
                                         </div>
                                         <button className="px-6 py-3 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700">
                                             Proceed to Checkout

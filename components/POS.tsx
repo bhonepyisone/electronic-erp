@@ -1,16 +1,20 @@
 
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue } from 'react';
 import type { AppStore, Product, SaleTransaction, Customer, SaleType, ProductVariant, OrderChannel, GiftCard } from '../types';
 import Invoice from './Invoice';
-import ProductProfileModal from './ProductProfileModal';
+import { useModal as useEntityModal } from './modals/ModalContext';
 import { Icon } from './icons';
 import { ConfigProvider, theme } from 'antd';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 
 const POS: React.FC<{ store: AppStore }> = ({ store }) => {
+  const { openModal: openEntityModal } = useEntityModal();
   // Destructure with default for cart to prevent crash if store is initializing or malformed
-  const { products, processSale, processDebtPayment, customers, companyInfo, currentUser, users, appSettings, addToCart: addToGlobalCart, cart = [], currentCustomerId, setPosCustomer, updateCartQuantity, updateCartItemPrice, clearCart, currentBranchId, branches, addLoyaltyPoints, giftCards, redeemGiftCard, sales, offlineTransactions } = store;
+  const { products, processSale, processDebtPayment, addCustomer, customers, companyInfo, currentUser, users, appSettings, addToCart: addToGlobalCart, cart = [], currentCustomerId, setPosCustomer, updateCartQuantity, updateCartItemPrice, clearCart, currentBranchId, branches, addLoyaltyPoints, giftCards, redeemGiftCard, sales, offlineTransactions } = store;
   const [productSearch, setProductSearch] = useState('');
+  const deferredProductSearch = useDeferredValue(productSearch);
+  const [visibleProductCount, setVisibleProductCount] = useState(24);
+  const loadMoreProductsRef = useRef<HTMLDivElement | null>(null);
   const [categoryFilter, setCategoryFilter] = useState('All Categories');
   const [sortOption, setSortOption] = useState('name'); // name, price-asc, price-desc, stock-high, stock-low
   const [customerSearch, setCustomerSearch] = useState('');
@@ -20,8 +24,8 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
   const [saleType, setSaleType] = useState<SaleType>('Sale');
   const [discount, setDiscount] = useState({ type: 'fixed' as 'fixed' | 'percentage', value: 0 });
   const [notes, setNotes] = useState('');
+  const [selectedReturnSaleId, setSelectedReturnSaleId] = useState<string>('');
   const [variantSelector, setVariantSelector] = useState<{ product: Product, variants: ProductVariant[] } | null>(null);
-  const [viewingProfile, setViewingProfile] = useState<Product | null>(null);
   const [channel, setChannel] = useState<OrderChannel>('POS');
   const [paymentMethod, setPaymentMethod] = useState<string>(appSettings.pos.paymentMethods?.[0] || 'Cash');
   const [useSplitPayment, setUseSplitPayment] = useState(false);
@@ -73,18 +77,31 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
   const [recentProducts, setRecentProducts] = useState<string[]>([]);
   const [recentCustomers, setRecentCustomers] = useState<string[]>([]);
   const currentBranchName = currentBranchId === 'all' ? 'All Branches (Global)' : branches.find(b => b.id === currentBranchId)?.name || 'Unknown';
+  const currencyConfig = useMemo(() => getCurrencyConfigFromSettings(appSettings), [appSettings]);
+  const formatMoney = useCallback((amount: number) => formatCurrency(amount, currencyConfig), [currencyConfig]);
   // Helper to get stock for current branch context
   const getStock = (v: ProductVariant) => {
-      // Use individual item tracking if available
-      if (v.availableItems && Array.isArray(v.availableItems)) {
-          if (currentBranchId === 'all') return v.availableItems.length; // Admins seeing global stock
-          // For branch-specific stock with individual items, we'd need branch-specific availableItems
-          // For now, return availableItems length which represents globally available items
-          return v.availableItems.length;
+      if (currentBranchId === 'all') {
+          if (v.availableItems && Array.isArray(v.availableItems)) {
+              return v.availableItems.length;
+          }
+          return Math.max(0, Number(v.quantity) || 0);
       }
-      
-      if (currentBranchId === 'all') return v.quantity; // Admins seeing global stock
-      return v.branchStock?.[currentBranchId] || 0;
+
+      const branchQuantity = v.branchStock?.[currentBranchId];
+      if (typeof branchQuantity === 'number') {
+          return Math.max(0, branchQuantity);
+      }
+
+      // Support older products that still store stock only on quantity.
+      if (!v.branchStock || Object.keys(v.branchStock).length === 0) {
+          if (v.availableItems && Array.isArray(v.availableItems)) {
+              return v.availableItems.length;
+          }
+          return Math.max(0, Number(v.quantity) || 0);
+      }
+
+      return 0;
   };
 
   // Ensure selectedStaffId defaults to current user if not set
@@ -143,9 +160,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
       } else {
           setCustomerSearch('');
       }
-  }, [currentCustomerId, customers]);  const allVariants = useMemo(() => products.flatMap(p => 
-    p.variants.map(v => ({...v, productName: p.name}))
-  ), [products]);
+  }, [currentCustomerId, customers]);
 
   useEffect(() => {
     if (!invoice || !appSettings.pos.receipts?.autoPrint) return;
@@ -164,81 +179,117 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
     offlineTransactions.filter(tx => tx.status === 'failed'), 
   [offlineTransactions]);
 
-  // --- Search Input Handler (For Scanning into Input) ---
-  // Barcode Scanner Buffer for POS
-  const barcodeBuffer = useRef<string>('');
-  const lastKeyTime = useRef<number>(0);
+  const posVisibleProducts = useMemo(
+    () =>
+      products.filter(
+        (p) =>
+          p.archived !== true &&
+          p.productStatus !== 'Service'
+      ),
+    [products]
+  );
+
+  const posScannableProducts = useMemo(
+    () =>
+      products.filter(
+        (p) =>
+          p.archived !== true &&
+          p.productStatus !== 'Service'
+      ),
+    [products]
+  );
+
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [cartScannerValue, setCartScannerValue] = useState('');
+  const [isCartScannerActive, setIsCartScannerActive] = useState(false);
+  const cartBarcodeBuffer = useRef('');
+  const cartLastKeyTime = useRef(0);
+  const cartScanFinalizeTimeout = useRef<number | null>(null);
 
-  // Scanner Listener for POS
+  const focusCartScanner = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      setIsCartScannerActive(true);
+    });
+  }, []);
+
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Only listen for barcode input when search input is focused
-      const target = e.target as HTMLElement;
-      if (target !== searchInputRef.current) return;
+    if (saleType === 'Sale') {
+      setCartScannerValue('');
+      return;
+    }
 
-      const currentTime = Date.now();
-      // Reset buffer if more than 100ms has passed since last key press
-      if (currentTime - lastKeyTime.current > 100) {
-        barcodeBuffer.current = '';
-      }
-      lastKeyTime.current = currentTime;
+    setCartScannerValue('');
+    setIsCartScannerActive(false);
+    if (cartScanFinalizeTimeout.current) {
+      window.clearTimeout(cartScanFinalizeTimeout.current);
+      cartScanFinalizeTimeout.current = null;
+    }
+  }, [saleType]);
 
-      if (e.key === 'Enter') {
-        const code = barcodeBuffer.current.length > 0 ? barcodeBuffer.current : productSearch.trim();
-        if (code) {
-          handleBarcodeScan(code);
-          barcodeBuffer.current = ''; // Clear buffer
-          setProductSearch(''); // Clear search input
-        }
-      } else if (e.key.length === 1) {
-        // Add character to buffer for barcode scanning
-        barcodeBuffer.current += e.key;
-      }
-    };
+  const handleBarcodeScan = useCallback((code: string) => {
+    const normalizedCode = code.trim();
+    if (!normalizedCode) return;
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [products, currentBranchId, productSearch]);
-
-  const handleBarcodeScan = (code: string) => {
     // First, check for exact barcode/SKU match
-    let product = products.find(p => 
+    let product = posScannableProducts.find(p => 
         p.variants.some(v => 
-            (v.barcode && v.barcode.toLowerCase() === code.toLowerCase()) || 
-            (v.sku && v.sku.toLowerCase() === code.toLowerCase())
+            (v.barcode && v.barcode.toLowerCase() === normalizedCode.toLowerCase()) || 
+            (v.sku && v.sku.toLowerCase() === normalizedCode.toLowerCase())
         )
     );
 
     // If not found, check for individual item barcode match
     if (!product) {
         // Look for individual item with matching barcode
-        for (const prod of products) {
+        for (const prod of posScannableProducts) {
             for (const variant of prod.variants) {
                 if (variant.individualItems && Array.isArray(variant.individualItems)) {
                     const matchingIndividualItem = variant.individualItems.find(ii => 
-                        ii.barcode && ii.barcode.toLowerCase() === code.toLowerCase() && !ii.sold
+                        ii.barcode && ii.barcode.toLowerCase() === normalizedCode.toLowerCase() && !ii.sold
                     );
                     
                     if (matchingIndividualItem) {
+                        const alreadyInCart = cart.some(item =>
+                          item.selectedItemIds?.includes(matchingIndividualItem.id)
+                        );
+                        if (alreadyInCart) {
+                          alert(`Device ${matchingIndividualItem.barcode} is already in the cart.`);
+                          focusCartScanner();
+                          return;
+                        }
+
                         // Found a specific individual item, add just this one
                         product = prod;
                         // Modify the variant to include only this specific individual item
                         const modifiedVariant = {
                             ...variant,
+                            id: `${variant.id}::${matchingIndividualItem.id}`,
+                            variantId: variant.id,
                             quantity: 1, // Only one item being sold
+                            selectedItemIds: [matchingIndividualItem.id],
                             individualItems: [matchingIndividualItem],
+                            individualItemsSold: [{
+                              id: matchingIndividualItem.id,
+                              barcode: matchingIndividualItem.barcode,
+                              serialNumber: matchingIndividualItem.serialNumber
+                            }],
                             availableItems: [matchingIndividualItem.id]
+                        } as ProductVariant & {
+                          variantId: string;
+                          selectedItemIds: string[];
+                          individualItemsSold: Array<{ id: string; barcode: string; serialNumber?: string }>;
                         };
                         
                         // Check if this specific individual item is available
                         if (!matchingIndividualItem.sold) {
                             addToGlobalCart(modifiedVariant, prod.name);
+                            setCartScannerValue('');
+                            focusCartScanner();
                             const audio = new Audio('data:audio/wav;base64,UklGRl9vT19XQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YU');
                             audio.play().catch(() => {});
                         } else {
-                            alert(`Item with barcode ${code} has already been sold.`);
+                            alert(`Item with barcode ${normalizedCode} has already been sold.`);
+                            focusCartScanner();
                         }
                         return; // Exit after handling individual item
                     }
@@ -249,8 +300,8 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
     
     if (product) {
         const variant = product.variants.find(v => 
-            (v.barcode && v.barcode.toLowerCase() === code.toLowerCase()) || 
-            (v.sku && v.sku.toLowerCase() === code.toLowerCase())
+            (v.barcode && v.barcode.toLowerCase() === normalizedCode.toLowerCase()) || 
+            (v.sku && v.sku.toLowerCase() === normalizedCode.toLowerCase())
         );
         
         if (variant) {
@@ -258,106 +309,115 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
             const stock = getStock(variant);
             if (stock > 0 || appSettings.inventory.enableNegativeStock) {
                 addToGlobalCart(variant, product.name);
+                setCartScannerValue('');
+                focusCartScanner();
                 const audio = new Audio('data:audio/wav;base64,UklGRl9vT19XQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YU');
                 audio.play().catch(() => {});
             } else {
                 alert(`Item ${variant.name} is out of stock at ${currentBranchName}.`);
+                focusCartScanner();
             }
         }
+        return;
     }
-  };
 
-  const handleSearchInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    // For regular search (non-barcode), allow Enter to work as before
-    if (e.key === 'Enter' && barcodeBuffer.current.length === 0) {
-      const term = productSearch.trim();
-      if (!term) return;
-      
-      // First, check for exact barcode/SKU match
-      let product = products.find(p => 
-          p.variants.some(v => 
-              (v.barcode && v.barcode.toLowerCase() === term.toLowerCase()) || 
-              (v.sku && v.sku.toLowerCase() === term.toLowerCase())
-          )
-      );
+    alert(`No product found for barcode ${normalizedCode}.`);
+    focusCartScanner();
+  }, [addToGlobalCart, appSettings.inventory.enableNegativeStock, cart, currentBranchName, focusCartScanner, posScannableProducts]);
 
-      // If not found, check for individual item barcode match
-      if (!product) {
-          // Look for individual item with matching barcode
-          for (const prod of products) {
-              for (const variant of prod.variants) {
-                  if (variant.individualItems && Array.isArray(variant.individualItems)) {
-                      const matchingIndividualItem = variant.individualItems.find(ii => 
-                          ii.barcode && ii.barcode.toLowerCase() === term.toLowerCase() && !ii.sold
-                      );
-                      
-                      if (matchingIndividualItem) {
-                          // Found a specific individual item, add just this one
-                          product = prod;
-                          // Modify the variant to include only this specific individual item
-                          const modifiedVariant = {
-                              ...variant,
-                              quantity: 1, // Only one item being sold
-                              individualItems: [matchingIndividualItem],
-                              availableItems: [matchingIndividualItem.id]
-                          };
-                          
-                          // Check if this specific individual item is available
-                          if (!matchingIndividualItem.sold) {
-                              addToGlobalCart(modifiedVariant, prod.name);
-                              setProductSearch(''); // Clear search input
-                              const audio = new Audio('data:audio/wav;base64,UklGRl9vT19XQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YU');
-                              audio.play().catch(() => {});
-                          } else {
-                              alert(`Item with barcode ${term} has already been sold.`);
-                              setProductSearch(''); // Clear search input
-                          }
-                          return; // Exit after handling individual item
-                      }
-                  }
-              }
-          }
-      }
-      
-      if (product) {
-          const variant = product.variants.find(v => 
-              (v.barcode && v.barcode.toLowerCase() === term.toLowerCase()) || 
-              (v.sku && v.sku.toLowerCase() === term.toLowerCase())
-          );
-          
-          if (variant) {
-              // Check branch stock before adding
-              const stock = getStock(variant);
-              if (stock > 0 || appSettings.inventory.enableNegativeStock) {
-                  addToGlobalCart(variant, product.name);
-                  setProductSearch(''); // Clear search input
-                  const audio = new Audio('data:audio/wav;base64,UklGRl9vT19XQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YU');
-                  audio.play().catch(() => {});
-              } else {
-                  alert(`Item ${variant.name} is out of stock at ${currentBranchName}.`);
-              }
-          }
-      }
+  const finalizeCartScan = useCallback(() => {
+    const code = cartBarcodeBuffer.current.trim();
+    if (!code) {
+      return;
     }
-  };
 
-  const categories = useMemo(() => ['All Categories', ...new Set(products.map(p => p.category))], [products]);
+    setCartScannerValue(code);
+    cartBarcodeBuffer.current = '';
+    if (cartScanFinalizeTimeout.current) {
+      window.clearTimeout(cartScanFinalizeTimeout.current);
+      cartScanFinalizeTimeout.current = null;
+    }
+    handleBarcodeScan(code);
+  }, [handleBarcodeScan]);
+
+  useEffect(() => {
+    if (!isCartScannerActive || saleType !== 'Sale') {
+      cartBarcodeBuffer.current = '';
+      if (cartScanFinalizeTimeout.current) {
+        window.clearTimeout(cartScanFinalizeTimeout.current);
+        cartScanFinalizeTimeout.current = null;
+      }
+      return;
+    }
+
+    const handleCartScannerKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Alt' || event.key === 'Meta') {
+        return;
+      }
+
+      const target = event.target as HTMLElement | null;
+      const tagName = target?.tagName;
+      const isTypingTarget = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT' || target?.isContentEditable;
+      const isAllowedScannerTarget = target === document.body || target === document.documentElement;
+
+      if (isTypingTarget && !isAllowedScannerTarget) {
+        return;
+      }
+
+      const currentTime = Date.now();
+      if (currentTime - cartLastKeyTime.current > 100) {
+        cartBarcodeBuffer.current = '';
+      }
+      cartLastKeyTime.current = currentTime;
+
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        finalizeCartScan();
+        return;
+      }
+
+      if (event.key.length === 1) {
+        cartBarcodeBuffer.current += event.key;
+        setCartScannerValue(cartBarcodeBuffer.current);
+        if (cartScanFinalizeTimeout.current) {
+          window.clearTimeout(cartScanFinalizeTimeout.current);
+        }
+        cartScanFinalizeTimeout.current = window.setTimeout(() => {
+          finalizeCartScan();
+        }, 120);
+      }
+    };
+
+    window.addEventListener('keydown', handleCartScannerKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleCartScannerKeyDown);
+      if (cartScanFinalizeTimeout.current) {
+        window.clearTimeout(cartScanFinalizeTimeout.current);
+        cartScanFinalizeTimeout.current = null;
+      }
+    };
+  }, [finalizeCartScan, isCartScannerActive, saleType]);
+
+  const categories = useMemo(
+    () => ['All Categories', ...new Set(posVisibleProducts.map(p => p.category))],
+    [posVisibleProducts]
+  );
+
+  const normalizedProductSearch = deferredProductSearch.toLowerCase().trim();
 
   const filteredProducts = useMemo(() =>
-    products.filter(p =>
-      // Only show products that have at least one variant with stock in current branch (unless neg stock allowed)
-      p.variants.some(v => appSettings.inventory.enableNegativeStock || getStock(v) > 0) &&
-      (p.live !== false) && // Only show products that are live (default to true if undefined)
-      (p.productStatus !== 'Service') && // Exclude service products from POS
-      (categoryFilter === 'All Categories' || p.category === categoryFilter) &&
-      (
-        p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
-        p.variants.some(v => 
-          v.sku?.toLowerCase().includes(productSearch.toLowerCase()) ||
-          v.barcode?.toLowerCase().includes(productSearch.toLowerCase())
+      posVisibleProducts.filter(p =>
+        // Only show products that have at least one variant with stock in current branch (unless neg stock allowed)
+        p.variants.some(v => appSettings.inventory.enableNegativeStock || getStock(v) > 0) &&
+        (categoryFilter === 'All Categories' || p.category === categoryFilter) &&
+        (
+         p.name.toLowerCase().includes(normalizedProductSearch) ||
+          p.variants.some(v =>
+           v.sku?.toLowerCase().includes(normalizedProductSearch) ||
+           v.barcode?.toLowerCase().includes(normalizedProductSearch)
+          )
         )
-      )
-    ).sort((a, b) => {
+      ).sort((a, b) => {
         if (sortOption === 'name') return a.name.localeCompare(b.name);
         if (sortOption === 'price-asc') return (a.variants[0]?.salePrice || 0) - (b.variants[0]?.salePrice || 0);
         if (sortOption === 'price-desc') return (b.variants[0]?.salePrice || 0) - (a.variants[0]?.salePrice || 0);
@@ -371,20 +431,62 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
             const stockB = b.variants.reduce((acc, v) => acc + getStock(v), 0);
             return stockA - stockB;
         }
-        return 0;
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }), [products, productSearch, categoryFilter, sortOption, currentBranchId]);
+          return 0;
+          // eslint-disable-next-line react-hooks/exhaustive-deps
+    }), [appSettings.inventory.enableNegativeStock, categoryFilter, currentBranchId, normalizedProductSearch, posVisibleProducts, sortOption]);
+
+  useEffect(() => {
+    setVisibleProductCount(24);
+  }, [filteredProducts.length, normalizedProductSearch, categoryFilter, sortOption]);
+
+  const visibleProducts = useMemo(
+    () => filteredProducts.slice(0, visibleProductCount),
+    [filteredProducts, visibleProductCount]
+  );
+
+  useEffect(() => {
+    const sentinel = loadMoreProductsRef.current;
+    if (!sentinel || visibleProductCount >= filteredProducts.length) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries[0]?.isIntersecting) {
+          return;
+        }
+
+        setVisibleProductCount((currentCount) =>
+          Math.min(currentCount + 24, filteredProducts.length)
+        );
+      },
+      {
+        rootMargin: '240px 0px',
+      }
+    );
+
+    observer.observe(sentinel);
+    return () => {
+      observer.disconnect();
+    };
+  }, [filteredProducts.length, visibleProductCount]);
 
   const filteredCustomers = useMemo(() => {
     if (!customerSearch.trim()) return [];
     
     const searchTerm = customerSearch.toLowerCase().trim();
     
-    return customers.filter(c => 
-      c.name.toLowerCase().includes(searchTerm) ||
-      c.phone.includes(searchTerm) ||
-      c.email.toLowerCase().includes(searchTerm)
-    );
+    return customers.filter(c => {
+      if (c.status === 'blocked' || c.status === 'pending') {
+        return false;
+      }
+
+      return (
+        c.name.toLowerCase().includes(searchTerm) ||
+        c.phone.includes(searchTerm) ||
+        c.email.toLowerCase().includes(searchTerm)
+      );
+    });
   }, [customers, customerSearch]);
   
   const selectCustomer = (customer: Customer) => {
@@ -407,7 +509,13 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
     
     // Filter sales for the current customer and sort by date (most recent first)
     const customerSales = sales
-      .filter(sale => sale.customerId === currentCustomerId)
+      .filter(sale =>
+        sale.customerId === currentCustomerId &&
+        sale.type !== 'Return' &&
+        sale.type !== 'Debt Payment' &&
+        sale.type !== 'Internal Use' &&
+        sale.type !== 'Damage'
+      )
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
     
     // Extract unique products from customer's purchase history
@@ -449,13 +557,32 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
       .sort((a, b) => b.lastPurchased.getTime() - a.lastPurchased.getTime())
       .slice(0, 10); // Limit to top 10 most recently purchased items
   }, [currentCustomerId, sales, products]);
+
+  const eligibleReturnSales = useMemo(() => {
+    if (!currentCustomerId) return [];
+
+    return sales
+      .filter(sale =>
+        sale.customerId === currentCustomerId &&
+        sale.type !== 'Return' &&
+        sale.type !== 'Debt Payment' &&
+        sale.type !== 'Internal Use' &&
+        sale.type !== 'Damage'
+      )
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [currentCustomerId, sales]);
   
   // Get cross-selling recommendations
   const crossSellRecommendations = useMemo(() => {
     if (!appSettings.pos.crossSell.enabled || !currentCustomerId || !sales.length || !products.length) return [];
     
     // Get all sales for frequency analysis
-    const allSales = sales;
+    const allSales = sales.filter(sale =>
+      sale.type !== 'Return' &&
+      sale.type !== 'Debt Payment' &&
+      sale.type !== 'Internal Use' &&
+      sale.type !== 'Damage'
+    );
     
     // Get customer's purchased products
     const customerSales = allSales.filter(sale => sale.customerId === currentCustomerId);
@@ -571,6 +698,18 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
       .sort((a, b) => b.confidence - a.confidence)
       .slice(0, appSettings.pos.crossSell.maxRecommendations);
   }, [currentCustomerId, sales, products, appSettings.pos.crossSell]);
+
+  useEffect(() => {
+    if (saleType !== 'Return' || !currentCustomerId) {
+      setSelectedReturnSaleId('');
+      return;
+    }
+
+    const hasSelectedSale = eligibleReturnSales.some(sale => sale.id === selectedReturnSaleId);
+    if (!hasSelectedSale) {
+      setSelectedReturnSaleId(eligibleReturnSales[0]?.id || '');
+    }
+  }, [saleType, currentCustomerId, eligibleReturnSales, selectedReturnSaleId]);
 
   const handleProductClick = (product: Product) => {
     // Pre-filter variants available in branch
@@ -694,7 +833,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
         }
     }
 
-    const status = 'Processing';
+    const status = channel === 'POS' ? 'Delivered' : 'Processing';
 
     // Handle pre-order creation
     if (isPreOrder && appSettings.preOrder.enabled) {
@@ -712,7 +851,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
             customerPhone: selectedCustomerData.phone,
             items: cart.map(item => ({
                 productId: item.productId,
-                variantId: item.id || '',
+                variantId: item.variantId || item.id || '',
                 productName: item.productName,
                 variantName: item.name || item.productName,
                 sku: item.sku,
@@ -781,12 +920,13 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
         channel,
         status,
         useSplitPayment,
-        tipDetails
+        tipDetails,
+        selectedReturnSaleId
     });
     
     const newSale = useSplitPayment 
-        ? processSale(cart, saleType, discount, paymentMethod, notes, currentCustomerId, selectedStaffId, channel, status, splitPayments, tipDetails)
-        : processSale(cart, saleType, discount, paymentMethod, notes, currentCustomerId, selectedStaffId, channel, status, undefined, tipDetails);
+        ? processSale(cart, saleType, discount, paymentMethod, notes, currentCustomerId, selectedStaffId, channel, status, splitPayments, tipDetails, saleType === 'Return' ? selectedReturnSaleId : undefined)
+        : processSale(cart, saleType, discount, paymentMethod, notes, currentCustomerId, selectedStaffId, channel, status, undefined, tipDetails, saleType === 'Return' ? selectedReturnSaleId : undefined);
     
     console.log('✅ Sale processed successfully, result:', newSale);
     
@@ -797,8 +937,9 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
     
     // Add loyalty points if customer is selected and loyalty program is enabled
     if (currentCustomerId && appSettings.loyalty.enabled) {
-        const pointsToAdd = Math.floor(total * appSettings.loyalty.pointsPerDollar);
-        addLoyaltyPoints(currentCustomerId, pointsToAdd, total);
+        const loyaltyDirection = saleType === 'Return' ? -1 : 1;
+        const pointsToAdd = Math.floor(total * appSettings.loyalty.pointsPerDollar) * loyaltyDirection;
+        addLoyaltyPoints(currentCustomerId, pointsToAdd, total * loyaltyDirection);
     }
     
     clearCart();
@@ -806,6 +947,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
     setInvoice(newSale);
     setDiscount({ type: 'fixed', value: 0 });
     setNotes('');
+    setSelectedReturnSaleId('');
     setSaleType('Sale');
     setChannel('POS');
     setUseSplitPayment(false);
@@ -877,7 +1019,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
     // Create layaway items from cart
     const layawayItems = cart.map(item => ({
       productId: item.productId,
-      variantId: item.id,
+      variantId: item.variantId || item.id,
       productName: item.productName,
       variantName: item.name,
       sku: item.sku,
@@ -1181,12 +1323,11 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
           <div className="relative w-full lg:flex-1">
                 <input
                     type="text"
-                    placeholder="Scan or search..."
+                    placeholder="Search products..."
                     value={productSearch}
                     onChange={e => setProductSearch(e.target.value)}
-                    onKeyDown={handleSearchInputKeyDown}
+                    onFocus={() => setIsCartScannerActive(false)}
                     className="input-field w-full pl-4 pr-10 text-sm"
-                    autoFocus
                     ref={searchInputRef}
                 />
                 <div className="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none">
@@ -1216,12 +1357,16 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
 
         {/* Product Grid */}
         <div className="flex-1 bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-4">
-             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
-                {filteredProducts.map(product => {
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
+                {visibleProducts.map(product => {
                     const totalStock = product.variants.reduce((sum, v) => sum + getStock(v), 0);
                     const displayPrice = product.variants[0]?.salePrice || 0;
                     return (
-                        <div key={product.id} className="relative group h-full">
+                          <div
+                              key={product.id}
+                              className="relative group h-full"
+                              style={{ contentVisibility: 'auto', containIntrinsicSize: '280px' }}
+                          >
                             <button 
                                 onClick={() => handleProductClick(product)} 
                                 className="w-full h-full flex flex-col border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden hover:shadow-md hover:border-indigo-500 dark:hover:border-indigo-500 transition-all bg-white dark:bg-slate-800"
@@ -1250,7 +1395,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                     <p className="font-semibold text-sm text-slate-900 dark:text-white leading-tight mb-auto line-clamp-2" title={product.name}>{product.name}</p>
                                     <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-700">
                                         <p className="text-lg font-bold text-indigo-600 dark:text-indigo-400">
-                                            {formatCurrency(displayPrice, getCurrencyConfigFromSettings(appSettings))}
+                                            {formatMoney(displayPrice)}
                                             {product.variants.length > 1 && <span className="text-xs align-top ml-0.5 text-slate-400">+</span>}
                                         </p>
                                     </div>
@@ -1258,7 +1403,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                             </button>
                             {/* Info Button */}
                             <button 
-                                onClick={(e) => { e.stopPropagation(); setViewingProfile(product); }}
+                                onClick={(e) => { e.stopPropagation(); openEntityModal('product', product.id); }}
                                 className="absolute top-2 right-2 w-7 h-7 rounded-full bg-white/80 dark:bg-slate-800/80 backdrop-blur-sm shadow-sm text-slate-500 hover:text-indigo-600 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-10"
                                 title="View Product Info"
                             >
@@ -1268,13 +1413,21 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                     )
                 })}
                 {filteredProducts.length === 0 && (
-                    <div className="col-span-full flex flex-col items-center justify-center py-12 text-slate-400">
-                        <p>No products found.</p>
+                      <div className="col-span-full flex flex-col items-center justify-center py-12 text-slate-400">
+                          <p>No products found.</p>
+                      </div>
+                  )}
+                {filteredProducts.length > visibleProducts.length && (
+                    <div
+                        ref={loadMoreProductsRef}
+                        className="col-span-full py-4 text-center text-sm text-slate-500 dark:text-slate-400"
+                    >
+                        Scroll to load more products...
                     </div>
                 )}
-             </div>
+               </div>
+          </div>
         </div>
-      </div>
 
       {/* RIGHT PANEL: TRANSACTION & CART */}
       <div className="lg:w-1/3 flex flex-col bg-white dark:bg-slate-800 rounded-xl shadow-lg border border-slate-200 dark:border-slate-700 relative order-1 lg:order-2 transition-colors">
@@ -1318,7 +1471,8 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                     type="text" 
                                     placeholder="Customers" 
                                     value={customerSearch} 
-                                    onChange={e => setCustomerSearch(e.target.value)} 
+                                    onChange={e => setCustomerSearch(e.target.value)}
+                                    onFocus={() => setIsCartScannerActive(false)}
                                     className="input-field w-full"
                                 />
                            </div>
@@ -1369,25 +1523,31 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                        <li className="px-2 py-1.5 text-sm text-slate-500 dark:text-slate-400 flex items-center justify-between">
                                            <span>No customers found</span>
                                            <button 
-                                               onClick={() => {
-                                                   // Add new customer functionality
-                                                   const newCustomer = {
-                                                       id: `cust_${Date.now()}`,
-                                                       name: customerSearch,
-                                                       phone: '',
-                                                       email: '',
-                                                       address: '',
-                                                       creditBalance: 0,
-                                                       totalPurchases: 0,
-                                                       loyaltyPoints: 0,
-                                                       loyaltyTier: 'bronze',
-                                                       createdAt: new Date(),
-                                                       updatedAt: new Date()
-                                                   };
-                                                   // In a real implementation, this would call an API to create the customer
-                                                   // For now, we'll just select the customer as if they were newly created
-                                                   selectCustomer(newCustomer as any);
-                                                   setCustomerSearch('');
+                                               onClick={async () => {
+                                                   if (!customerSearch.trim()) {
+                                                       return;
+                                                   }
+
+                                                   try {
+                                                       const createdCustomer = await addCustomer({
+                                                           name: customerSearch.trim(),
+                                                           phone: '',
+                                                           email: '',
+                                                           address: '',
+                                                           type: 'retail',
+                                                           tags: [],
+                                                           creditLimit: 0,
+                                                           loyaltyPoints: 0,
+                                                           loyaltyTier: 'Bronze',
+                                                           totalPurchases: 0
+                                                       });
+
+                                                       selectCustomer(createdCustomer);
+                                                       setCustomerSearch('');
+                                                   } catch (error) {
+                                                       console.error('Error creating customer from POS:', error);
+                                                       alert('Unable to add customer. Please check your permissions and try again.');
+                                                   }
                                                }}
                                                className="text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300 flex items-center gap-1"
                                            >
@@ -1438,6 +1598,27 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                    </span>
                                )}
                            </div>
+                       </div>
+                   )}
+
+                   {saleType === 'Return' && selectedCustomerData && (
+                       <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-2 mb-2">
+                           <p className="text-[10px] text-amber-700 dark:text-amber-300 uppercase font-bold mb-1">Original Sale</p>
+                           <select
+                               value={selectedReturnSaleId}
+                               onChange={(e) => setSelectedReturnSaleId(e.target.value)}
+                               className="input-field w-full text-sm bg-white dark:bg-slate-700 border border-amber-300 dark:border-amber-700"
+                           >
+                               <option value="">Unlinked return</option>
+                               {eligibleReturnSales.map((sale) => (
+                                   <option key={sale.id} value={sale.id}>
+                                       {sale.id} | {new Date(sale.date).toLocaleDateString()} | {formatCurrency(sale.totalAmount, getCurrencyConfigFromSettings(appSettings))}
+                                   </option>
+                               ))}
+                           </select>
+                           <p className="mt-1 text-[10px] text-amber-700/80 dark:text-amber-300/80">
+                               Link the return to the original sale for clearer audit history.
+                           </p>
                        </div>
                    )}
               </div>
@@ -1496,7 +1677,23 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
           </div>
 
           {/* 2. Cart List (Cards) */}
-          <div className="flex-grow p-2 bg-slate-50 dark:bg-slate-800/30 overflow-y-auto max-h-[320px]">
+          <div
+              className="flex-grow p-2 bg-slate-50 dark:bg-slate-800/30 overflow-y-auto max-h-[320px] cursor-text"
+              onClick={() => {
+                if (saleType === 'Sale') {
+                  focusCartScanner();
+                }
+              }}
+          >
+               {saleType === 'Sale' && (
+                   <div className={`mb-2 rounded-lg border px-3 py-2 text-[11px] transition-colors ${
+                     isCartScannerActive
+                       ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-300'
+                       : 'border-slate-200 bg-white text-slate-500 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300'
+                   }`}>
+                       {isCartScannerActive ? `Scanner ready. ${cartScannerValue ? `Reading: ${cartScannerValue}` : 'Scan exact device label now.'}` : 'Click this cart area, then scan the exact device label.'}
+                   </div>
+               )}
                {cart && cart.length > 0 ? (
                    <div className="space-y-1">
                        {cart.map((item) => (
@@ -1536,36 +1733,47 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                              </span>
                                         )}
                                     </div>
-                                   {item.individualItemsSold && item.individualItemsSold.length > 0 && (
+                                   {((item.individualItemsSold && item.individualItemsSold.length > 0) || (item.selectedItemIds && item.selectedItemIds.length > 0 && item.individualItems && item.individualItems.length > 0)) && (
                                        <div className="text-[9px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                           {item.individualItemsSold.map((indItem, idx) => (
+                                           {(item.individualItemsSold && item.individualItemsSold.length > 0 ? item.individualItemsSold : item.individualItems || []).map((indItem, idx) => (
                                                <div key={idx}>{indItem.barcode}</div>
                                            ))}
                                        </div>
                                    )}
                                </div>
                                
-                                <div className="flex items-center gap-1 mx-1">
-                                    <button 
-                                        onClick={() => updateCartQuantity(item.id, item.cartQuantity - 1)} 
-                                        className="w-5 h-5 flex items-center justify-center rounded bg-slate-100 dark:bg-slate-600 text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-500 text-xs"
-                                    >-</button>
-                                    <span className="text-xs font-bold text-slate-900 dark:text-white min-w-[16px] text-center">{item.cartQuantity}</span>
-                                    <button 
-                                        onClick={() => {
-                                            const variant = products.flatMap(p => p.variants).find(v => v.id === item.id);
-                                            const currentStock = variant ? getStock(variant) : 999;
-                                            const currentInCart = cart.find(c => c.id === item.id)?.cartQuantity || 0;
-                                            if (currentInCart >= currentStock && !appSettings.inventory.enableNegativeStock) {
-                                                alert(`Cannot add more. Only ${currentStock} available in stock.`);
-                                                return;
-                                            }
-                                            updateCartQuantity(item.id, item.cartQuantity + 1);
-                                        }} 
-                                        className="w-5 h-5 flex items-center justify-center rounded bg-slate-100 dark:bg-slate-600 text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-500 text-xs"
-                                    >+</button>
-                                </div>
-                               <div className="text-xs font-bold text-slate-900 dark:text-white min-w-[50px] text-right">
+                                {item.selectedItemIds && item.selectedItemIds.length > 0 ? (
+                                    <div className="mx-1 min-w-[32px] text-center">
+                                        <span className="inline-flex items-center rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                                            1
+                                        </span>
+                                    </div>
+                                ) : (
+                                    <div className="flex items-center gap-1 mx-1">
+                                        <button 
+                                            onClick={() => updateCartQuantity(item.id, item.cartQuantity - 1)} 
+                                            className="w-5 h-5 flex items-center justify-center rounded bg-slate-100 dark:bg-slate-600 text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-500 text-xs"
+                                        >-</button>
+                                        <span className="text-xs font-bold text-slate-900 dark:text-white min-w-[16px] text-center">{item.cartQuantity}</span>
+                                        <button 
+                                            onClick={() => {
+                                                const variantId = item.variantId || item.id;
+                                                const variant = products.flatMap(p => p.variants).find(v => v.id === variantId);
+                                                const currentStock = variant ? getStock(variant) : 999;
+                                                const currentInCart = cart
+                                                  .filter(c => (c.variantId || c.id) === variantId)
+                                                  .reduce((sum, cartItem) => sum + cartItem.cartQuantity, 0);
+                                                if (currentInCart >= currentStock && !appSettings.inventory.enableNegativeStock) {
+                                                    alert(`Cannot add more. Only ${currentStock} available in stock.`);
+                                                    return;
+                                                }
+                                                updateCartQuantity(item.id, item.cartQuantity + 1);
+                                            }} 
+                                            className="w-5 h-5 flex items-center justify-center rounded bg-slate-100 dark:bg-slate-600 text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-500 text-xs"
+                                        >+</button>
+                                    </div>
+                                )}
+                                <div className="text-xs font-bold text-slate-900 dark:text-white min-w-[50px] text-right">
                                    {formatCurrency(item.salePrice * item.cartQuantity, getCurrencyConfigFromSettings(appSettings))}
                                </div>
                                {/* Hover Delete */}
@@ -1582,6 +1790,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                    <div className="h-full flex flex-col items-center justify-center text-slate-400 py-8">
                        <Icon name="shopping-cart" size={32} className="opacity-30 mb-2" />
                        <p className="text-xs">Cart is empty</p>
+                       {saleType === 'Sale' && <p className="mt-1 text-[11px]">Click here and scan a device label</p>}
                    </div>
                )}
           </div>
@@ -1700,7 +1909,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                 onChange={e => setDiscount(d => ({...d, type: e.target.value as any}))} 
                                 className="bg-transparent border-none text-xs text-slate-500 dark:text-slate-400 outline-none"
                             >
-                                <option value="fixed">{getCurrencyConfigFromSettings(appSettings).symbol}</option>
+                                <option value="fixed">{currencyConfig.symbol}</option>
                                 <option value="percentage">%</option>
                             </select>
                         </div>
@@ -1833,9 +2042,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                             <div className="grid grid-cols-2 gap-2 text-sm">
                                                 <div>
                                                     <span className="text-xs text-slate-500 dark:text-slate-400">Balance</span>
-                                                    <div className="font-bold text-slate-900 dark:text-white">
-                                                        {getCurrencyConfigFromSettings(appSettings).symbol}{selectedGiftCard.balance.toFixed(2)}
-                                                    </div>
+                                                    <div className="font-bold text-slate-900 dark:text-white">{formatMoney(selectedGiftCard.balance)}</div>
                                                 </div>
                                                 <div>
                                                     <span className="text-xs text-slate-500 dark:text-slate-400">Status</span>
@@ -1859,9 +2066,9 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                                         min="0"
                                                         max={Math.min(selectedGiftCard.balance, total)}
                                                     />
-                                                    <span className="text-slate-500 dark:text-slate-400 text-sm">{getCurrencyConfigFromSettings(appSettings).symbol}</span>
+                                                    <span className="text-slate-500 dark:text-slate-400 text-sm">{currencyConfig.symbol}</span>
                                                     <span className="text-xs text-slate-500 dark:text-slate-400 ml-1">
-                                                        (Max: {getCurrencyConfigFromSettings(appSettings).symbol}{Math.min(selectedGiftCard.balance, total).toFixed(2)})
+                                                        (Max: {formatMoney(Math.min(selectedGiftCard.balance, total))})
                                                     </span>
                                                 </div>
                                             </div>
@@ -1912,7 +2119,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                                 step="0.01"
                                                 min="0"
                                             />
-                                            <span className="text-slate-500 dark:text-slate-400 text-sm">{getCurrencyConfigFromSettings(appSettings).symbol}</span>
+                                            <span className="text-slate-500 dark:text-slate-400 text-sm">{currencyConfig.symbol}</span>
                                             <span className="text-xs text-slate-500 dark:text-slate-400 ml-1">
                                                 ({((layawayDownPayment / total) * 100).toFixed(1)}%)
                                             </span>
@@ -1946,15 +2153,15 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                     <div className="pt-2 border-t border-slate-200 dark:border-slate-600">
                                         <div className="flex justify-between text-sm">
                                             <span className="text-slate-600 dark:text-slate-300">Total Amount:</span>
-                                            <span className="font-medium">{getCurrencyConfigFromSettings(appSettings).symbol}{total.toFixed(2)}</span>
+                                            <span className="font-medium">{formatMoney(total)}</span>
                                         </div>
                                         <div className="flex justify-between text-sm">
                                             <span className="text-slate-600 dark:text-slate-300">Down Payment:</span>
-                                            <span className="font-medium text-green-600">-{getCurrencyConfigFromSettings(appSettings).symbol}{layawayDownPayment.toFixed(2)}</span>
+                                            <span className="font-medium text-green-600">-{formatMoney(layawayDownPayment)}</span>
                                         </div>
                                         <div className="flex justify-between text-sm font-bold">
                                             <span className="text-slate-900 dark:text-white">Remaining Balance:</span>
-                                            <span className="text-slate-900 dark:text-white">{getCurrencyConfigFromSettings(appSettings).symbol}{(total - layawayDownPayment).toFixed(2)}</span>
+                                            <span className="text-slate-900 dark:text-white">{formatMoney(total - layawayDownPayment)}</span>
                                         </div>
                                     </div>
                                               
@@ -2024,15 +2231,15 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                     <div className="pt-2 border-t border-slate-200 dark:border-slate-600">
                                         <div className="flex justify-between text-sm">
                                             <span className="text-slate-600 dark:text-slate-300">Total Amount:</span>
-                                            <span className="font-medium">{getCurrencyConfigFromSettings(appSettings).symbol}{total.toFixed(2)}</span>
+                                            <span className="font-medium">{formatMoney(total)}</span>
                                         </div>
                                         <div className="flex justify-between text-sm">
                                             <span className="text-slate-600 dark:text-slate-300">Deposit Required ({appSettings.preOrder.depositPercentage}%):</span>
-                                            <span className="font-medium text-orange-600">{getCurrencyConfigFromSettings(appSettings).symbol}{(total * appSettings.preOrder.depositPercentage / 100).toFixed(2)}</span>
+                                            <span className="font-medium text-orange-600">{formatMoney(total * appSettings.preOrder.depositPercentage / 100)}</span>
                                         </div>
                                         <div className="flex justify-between text-sm font-bold">
                                             <span className="text-slate-900 dark:text-white">Balance Due at Delivery:</span>
-                                            <span className="text-slate-900 dark:text-white">{getCurrencyConfigFromSettings(appSettings).symbol}{(total * (100 - appSettings.preOrder.depositPercentage) / 100).toFixed(2)}</span>
+                                            <span className="text-slate-900 dark:text-white">{formatMoney(total * (100 - appSettings.preOrder.depositPercentage) / 100)}</span>
                                         </div>
                                     </div>
                                               
@@ -2057,23 +2264,23 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                     <div className="space-y-2.5">
                         <div className="flex justify-between text-sm">
                             <span className="text-slate-600 dark:text-slate-300">Subtotal</span>
-                            <span className="font-medium">{getCurrencyConfigFromSettings(appSettings).symbol}{subtotal.toFixed(2)}</span>
+                            <span className="font-medium">{formatMoney(subtotal)}</span>
                         </div>
                         {discount.value > 0 && (
                             <div className="flex justify-between text-sm">
                                 <span className="text-slate-600 dark:text-slate-300">Discount</span>
-                                <span className="font-medium text-red-500">-{getCurrencyConfigFromSettings(appSettings).symbol}{(subtotal - total).toFixed(2)}</span>
+                                <span className="font-medium text-red-500">-{formatMoney(subtotal - total)}</span>
                             </div>
                         )}
                         {showTipSection && tipAmount > 0 && !tipIncludedInTotal && (
                             <div className="flex justify-between text-sm">
                                 <span className="text-slate-600 dark:text-slate-300">Tip</span>
-                                <span className="font-medium text-green-600">+{getCurrencyConfigFromSettings(appSettings).symbol}{tipAmount.toFixed(2)}</span>
+                                <span className="font-medium text-green-600">+{formatMoney(tipAmount)}</span>
                             </div>
                         )}
                         <div className="flex justify-between text-lg font-bold text-slate-900 dark:text-white pt-2 border-t border-slate-200 dark:border-slate-600">
                             <span>Total</span>
-                            <span>{getCurrencyConfigFromSettings(appSettings).symbol}{(total + (showTipSection && !tipIncludedInTotal ? tipAmount : 0)).toFixed(2)}</span>
+                            <span>{formatMoney(total + (showTipSection && !tipIncludedInTotal ? tipAmount : 0))}</span>
                         </div>
                     </div>
                </div>
@@ -2090,7 +2297,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                     title={currentBranchId === 'all' ? 'Select a specific branch to process sale' : ''}
                >
                     <span className="text-lg">{actionTextMap[saleType]}</span>
-                    {cart.length > 0 && <span className="text-lg">&bull; {getCurrencyConfigFromSettings(appSettings).symbol}{total.toFixed(2)}</span>}
+                    {cart.length > 0 && <span className="text-lg">&bull; {formatMoney(total)}</span>}
                </button>
           </div>
 
@@ -2140,7 +2347,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                     <span className="text-xs text-slate-500">{v.sku || 'No SKU'}</span>
                                 </div>
                                 <div className="text-right">
-                                    <span className="block font-bold text-indigo-600 dark:text-indigo-400">{getCurrencyConfigFromSettings(appSettings).symbol}{v.salePrice.toFixed(2)}</span>
+                                    <span className="block font-bold text-indigo-600 dark:text-indigo-400">{formatMoney(v.salePrice)}</span>
                                     <span className={`text-xs ${isDisabled ? 'text-red-500 font-bold' : 'text-slate-500'}`}>
                                         {stock} left {isDisabled && '(Out)'}
                                     </span>
@@ -2153,8 +2360,6 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
               </div>
           </div>
       )}
-      
-      {viewingProfile && <ProductProfileModal product={viewingProfile} onClose={() => setViewingProfile(null)} store={store} readOnly={true} />}
     </div>
     </ConfigProvider>
   );

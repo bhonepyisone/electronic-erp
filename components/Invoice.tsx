@@ -1,7 +1,8 @@
 
 import React from 'react';
 import type { SaleTransaction, CompanyInfo, AppStore } from '../types';
-import Barcode from 'react-barcode';
+import LazyBarcode from './barcode/LazyBarcode';
+import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 
 const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo, store: AppStore }> = ({ transaction, companyInfo, store }) => {
   const { appSettings } = store;
@@ -49,6 +50,9 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
   const receiptCompanyName = appSettings.pos.receiptCompanyName?.trim() || companyInfo.name || 'Company Name';
   const invoiceCode = transaction.id;
   const invoiceBarcodeValue = invoiceCode;
+  const originalSaleLabel = transaction.originalSaleId;
+  const currencyConfig = getCurrencyConfigFromSettings(appSettings);
+  const formatMoney = (amount: number) => formatCurrency(amount, currencyConfig);
 
   // Layout Classes based on Paper Size
   const containerClass = isA4 
@@ -68,7 +72,6 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
   }
 
   const renderA4Page = (pageItems: typeof transaction.items, pageIndex: number) => {
-    const currency = appSettings.financials.currencySymbol;
     const displayAddress = companyInfo.address || '';
     const displayPhone = companyInfo.phone || '';
     const displayEmail = companyInfo.email || '';
@@ -212,7 +215,7 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
 
         {showBarcode && (
           <div style={{ position: 'absolute', left: '6mm', top: '35mm', width: '66mm' }}>
-            <Barcode value={invoiceBarcodeValue} format="CODE128" width={1} height={18} margin={0} displayValue={false} />
+            <LazyBarcode value={invoiceBarcodeValue} format="CODE128" width={1} height={18} margin={0} displayValue={false} />
           </div>
         )}
 
@@ -261,6 +264,24 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
         >
           <span style={{ fontWeight: 600 }}>Billed to :</span> {showCustomerDetails ? displayCustomer : ''}
         </div>
+
+        {originalSaleLabel && (
+          <div
+            style={{
+              position: 'absolute',
+              left: '6mm',
+              top: '61mm',
+              fontSize: '9pt',
+              color: '#92400e',
+              width: '96mm',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis'
+            }}
+          >
+            <span style={{ fontWeight: 600 }}>Original Sale :</span> {originalSaleLabel}
+          </div>
+        )}
 
         <div
           style={{
@@ -356,8 +377,8 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
                 {itemSummary}
               </div>
               <div style={{ textAlign: 'center' }}>{item.cartQuantity}</div>
-              <div style={{ textAlign: 'right' }}>{item.salePrice.toFixed(2)}</div>
-              <div style={{ textAlign: 'right', fontWeight: 600 }}>{(item.salePrice * item.cartQuantity).toFixed(2)}</div>
+              <div style={{ textAlign: 'right' }}>{formatMoney(item.salePrice)}</div>
+              <div style={{ textAlign: 'right', fontWeight: 600 }}>{formatMoney(item.salePrice * item.cartQuantity)}</div>
             </div>
             );
           })}
@@ -381,14 +402,14 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
 
             <div style={{ position: 'absolute', left: '130mm', top: '159mm', fontSize: '9.5pt', color: '#333333', zIndex: 3 }}>Subtotal</div>
             <div style={{ position: 'absolute', right: '6mm', top: '159mm', fontSize: '9.5pt', color: '#333333', textAlign: 'right', zIndex: 3 }}>
-              {currency}{transaction.subtotal.toFixed(2)}
+              {formatMoney(transaction.subtotal)}
             </div>
 
             {showDiscounts && transaction.discount.value > 0 && (
               <>
                 <div style={{ position: 'absolute', left: '130mm', top: '166mm', fontSize: '9.5pt', color: '#333333', zIndex: 3 }}>Discount</div>
                 <div style={{ position: 'absolute', right: '6mm', top: '166mm', fontSize: '9.5pt', color: '#333333', textAlign: 'right', zIndex: 3 }}>
-                  -{currency}{(transaction.subtotal - (transaction.totalAmount - transaction.tax)).toFixed(2)}
+                  -{formatMoney(transaction.subtotal - (transaction.totalAmount - transaction.tax))}
                 </div>
               </>
             )}
@@ -399,7 +420,7 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
                   Tax ({appSettings.pos.defaultTaxRate}%)
                 </div>
                 <div style={{ position: 'absolute', right: '6mm', top: '173mm', fontSize: '9.5pt', color: '#333333', textAlign: 'right', zIndex: 3 }}>
-                  {currency}{transaction.tax.toFixed(2)}
+                  {formatMoney(transaction.tax)}
                 </div>
               </>
             )}
@@ -409,7 +430,7 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
               Total
             </div>
             <div style={{ position: 'absolute', right: '6mm', top: '185mm', fontSize: '11pt', color: '#111111', textAlign: 'right', fontWeight: 700, zIndex: 3 }}>
-              {currency}{transaction.totalAmount.toFixed(2)}
+              {formatMoney(transaction.totalAmount)}
             </div>
 
             <div
@@ -661,6 +682,7 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
               <div style={{ textAlign: 'center', fontWeight: 'bold', fontSize: isA4 ? '9pt' : labelSize, letterSpacing: '0.5px' }}>{title}</div>
               <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', fontSize: isA4 ? '8pt' : bodySize, marginTop: '0.5mm' }}>
                 <div>Invoice #: {transaction.id}</div>
+                {transaction.originalSaleId && <div>Original Sale: {transaction.originalSaleId}</div>}
                 <div>Date: {transaction.date.toLocaleDateString()}</div>
                 <div>Time: {transaction.date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
                 {showStaffName && transaction.staffName && <div>Cashier: {transaction.staffName.split(' ')[0]}</div>}
@@ -729,8 +751,8 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
                         </div>
                       </td>
                       <td className={`py-1 text-center ${isA4 ? 'p-1.5' : ''}`}>{item.cartQuantity}</td>
-                      <td className={`py-1 text-right ${isA4 ? 'p-1.5' : ''}`}>{item.salePrice.toFixed(2)}</td>
-                      <td className={`py-1 text-right font-bold ${isA4 ? 'p-1.5' : ''}`}>{(item.salePrice * item.cartQuantity).toFixed(2)}</td>
+                      <td className={`py-1 text-right ${isA4 ? 'p-1.5' : ''}`}>{formatMoney(item.salePrice)}</td>
+                      <td className={`py-1 text-right font-bold ${isA4 ? 'p-1.5' : ''}`}>{formatMoney(item.salePrice * item.cartQuantity)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -743,32 +765,32 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
                 <div className={`${isA4 ? 'w-1/2 lg:w-5/12' : 'w-3/4'} ${isA4 ? 'text-sm space-y-2' : 'text-xs space-y-1'}`}>
                   <div className="flex justify-between text-slate-600">
                       <span>Subtotal</span>
-                      <span>{appSettings.financials.currencySymbol}{transaction.subtotal.toFixed(2)}</span>
+                      <span>{formatMoney(transaction.subtotal)}</span>
                   </div>
                    {showDiscounts && transaction.discount.value > 0 && (
                      <div className="flex justify-between text-slate-600">
                         <span>Discount</span>
-                        <span>-{appSettings.financials.currencySymbol}{(transaction.subtotal - (transaction.totalAmount - transaction.tax)).toFixed(2)}</span>
+                        <span>-{formatMoney(transaction.subtotal - (transaction.totalAmount - transaction.tax))}</span>
                     </div>
                    )}
                    {showTaxBreakdown && (
                    <div className="flex justify-between text-slate-600">
                        <span>Tax ({appSettings.pos.defaultTaxRate}%)</span>
-                       <span>{appSettings.financials.currencySymbol}{transaction.tax.toFixed(2)}</span>
+                       <span>{formatMoney(transaction.tax)}</span>
                    </div>
                    )}
                   
                   {isA4 ? (
                       <div className="flex justify-between font-bold text-xl mt-2 pt-2 border-t-2 border-black">
                         <span>Total</span>
-                        <span>{appSettings.financials.currencySymbol}{transaction.totalAmount.toFixed(2)}</span>
+                        <span>{formatMoney(transaction.totalAmount)}</span>
                       </div>
                   ) : (
                       <>
                         <div className="double-line border-b-4 border-double border-slate-800 my-1"></div>
                         <div className="flex justify-between font-bold text-lg mt-1">
                             <span>TOTAL</span>
-                            <span>{appSettings.financials.currencySymbol}{transaction.totalAmount.toFixed(2)}</span>
+                            <span>{formatMoney(transaction.totalAmount)}</span>
                         </div>
                       </>
                   )}
@@ -790,7 +812,7 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
             <div className={`text-center space-y-2 ${isA4 ? 'mt-auto pt-2 border-t border-slate-200' : 'mt-auto'}`}>
               {showBarcode && (
                 <div className="flex flex-col items-center mt-2 print:mt-0">
-                  <Barcode value={transaction.id} format="CODE128" width={1} height={30} displayValue={false} />
+                  <LazyBarcode value={transaction.id} format="CODE128" width={1} height={30} displayValue={false} />
                   <span className="text-[10px] font-mono mt-1 tracking-widest">{transaction.id}</span>
                 </div>
               )}

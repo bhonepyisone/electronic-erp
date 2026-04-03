@@ -1,11 +1,12 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { Suspense, useState, useMemo, useCallback } from 'react';
 import type { AppStore, User } from '../types';
 import { Table, Button, InputNumber, Tag } from 'antd';
-import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, PieChart, Pie, Cell, RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Legend } from 'recharts';
 import UserFormModal from './UserFormModal';
 import PayrollManagement from './PayrollManagement';
 import CompactTabs from './CompactTabs';
 import { Icon } from './icons';
+import { formatCurrency as formatCurrencyNew, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import UniversalLoader from './UniversalLoader';
 
 type HRMTab = 'Overview' | 'Directory' | 'Payroll' | 'PayrollManagement' | 'Analytics';interface PayrollAdjustment {
     bonus: number;
@@ -15,6 +16,21 @@ type HRMTab = 'Overview' | 'Directory' | 'Payroll' | 'PayrollManagement' | 'Anal
     status: 'Pending' | 'Paid';
     note: string;
 }
+
+const FinancialChart = React.lazy(() => import('./FinancialChart'));
+const WorkforceAnalytics = React.lazy(() => import('./WorkforceAnalytics'));
+
+const ChartFallback: React.FC<{ height?: string }> = ({ height = 'h-64' }) => (
+    <div className={`${height} flex items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/30`}>
+        <UniversalLoader size="md" label={null} />
+    </div>
+);
+
+const DeferredFinancialChart: React.FC<React.ComponentProps<typeof FinancialChart>> = (props) => (
+    <Suspense fallback={<ChartFallback />}>
+        <FinancialChart {...props} />
+    </Suspense>
+);
 
 const HRM: React.FC<{ store: AppStore }> = ({ store }) => {
     const { users, appSettings, updateUser, currentUser, branches } = store;
@@ -168,7 +184,7 @@ const HRM: React.FC<{ store: AppStore }> = ({ store }) => {
     };
 
     // Helper for currency formatting
-    const formatCurrency = (val: number) => `${appSettings.financials.currencySymbol}${val.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+    const formatCurrency = (val: number) => formatCurrencyNew(val, getCurrencyConfigFromSettings(appSettings));
 
     return (
         <div className="space-y-6">
@@ -189,23 +205,25 @@ const HRM: React.FC<{ store: AppStore }> = ({ store }) => {
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
                             <StatCard title="Total Staff" value={totalStaff} icon={<Icon name="users" className="text-blue-500"/>} color="bg-blue-50 dark:bg-blue-900/20" />
                             <StatCard title="Active Employees" value={activeStaff} icon={<CheckCircleIcon className="text-green-500"/>} color="bg-green-50 dark:bg-green-900/20" />
-                            <StatCard title="Est. Monthly Payroll" value={`${appSettings.financials.currencySymbol}${payrollTotals.totalBase.toLocaleString()}`} icon={<CurrencyDollarIcon className="text-indigo-500"/>} color="bg-indigo-50 dark:bg-indigo-900/20" />
-                            <StatCard title="Avg. Base Salary" value={`${appSettings.financials.currencySymbol}${activeStaff > 0 ? (payrollTotals.totalBase / activeStaff).toLocaleString(undefined, {maximumFractionDigits: 0}) : 0}`} icon={<ChartBarIcon className="text-orange-500"/>} color="bg-orange-50 dark:bg-orange-900/20" />
+                            <StatCard title="Est. Monthly Payroll" value={formatCurrency(payrollTotals.totalBase)} icon={<CurrencyDollarIcon className="text-indigo-500"/>} color="bg-indigo-50 dark:bg-indigo-900/20" />
+                            <StatCard title="Avg. Base Salary" value={formatCurrency(activeStaff > 0 ? (payrollTotals.totalBase / activeStaff) : 0)} icon={<ChartBarIcon className="text-orange-500"/>} color="bg-orange-50 dark:bg-orange-900/20" />
                         </div>
 
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                             <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
                                 <h3 className="text-lg font-bold mb-6 text-slate-900 dark:text-white">Department Distribution</h3>
                                 <div className="h-64">
-                                    <ResponsiveContainer width="100%" height={288}>
-                                        <BarChart data={departmentStats} layout="vertical" margin={{ left: 20 }}>
-                                            <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} />
-                                            <XAxis type="number" hide />
-                                            <YAxis dataKey="name" type="category" width={100} tick={{ fill: '#94a3b8', fontSize: 12 }} axisLine={false} tickLine={false} />
-                                            <Tooltip cursor={{fill: 'transparent'}} contentStyle={{ borderRadius: '8px', border: 'none', backgroundColor: '#1e293b', color: '#fff' }} />
-                                            <Bar dataKey="value" fill="#6366f1" radius={[0, 4, 4, 0]} barSize={24} />
-                                        </BarChart>
-                                    </ResponsiveContainer>
+                                    <DeferredFinancialChart
+                                        type="bar"
+                                        data={departmentStats}
+                                        layout="vertical"
+                                        bars={[{ dataKey: 'value', name: 'Employees', fill: '#6366f1' }]}
+                                        xType="number"
+                                        yType="category"
+                                        yDataKey="name"
+                                        yWidth={100}
+                                        margin={{ left: 20 }}
+                                    />
                                 </div>
                             </div>
 
@@ -293,7 +311,7 @@ const HRM: React.FC<{ store: AppStore }> = ({ store }) => {
                             <div className="flex items-center gap-4 text-sm">
                                 <div>
                                     <span className="text-slate-500 block text-xs uppercase font-bold">Total Payout</span>
-                                    <span className="text-lg font-bold text-indigo-600 dark:text-indigo-400">{appSettings.financials.currencySymbol}{payrollTotals.totalNet.toLocaleString()}</span>
+                                    <span className="text-lg font-bold text-indigo-600 dark:text-indigo-400">{formatCurrency(payrollTotals.totalNet)}</span>
                                 </div>
                                 <div className="h-8 w-px bg-slate-200 dark:bg-slate-700"></div>
                                 <div>
@@ -333,7 +351,7 @@ const HRM: React.FC<{ store: AppStore }> = ({ store }) => {
                                     align: 'right',
                                     render: (salary) => (
                                         <span className="font-mono text-slate-500">
-                                            {appSettings.financials.currencySymbol}{salary.toLocaleString()}
+                                            {formatCurrency(salary)}
                                         </span>
                                     ),
                                 }, {
@@ -417,7 +435,7 @@ const HRM: React.FC<{ store: AppStore }> = ({ store }) => {
                                     align: 'right',
                                     render: (_, record) => (
                                         <span className="font-bold text-slate-900 dark:text-white font-mono">
-                                            {appSettings.financials.currencySymbol}{record.netPay.toLocaleString()}
+                                            {formatCurrency(record.netPay)}
                                         </span>
                                     ),
                                 }, {
@@ -465,7 +483,9 @@ const HRM: React.FC<{ store: AppStore }> = ({ store }) => {
                 )}
                 
                 {activeTab === 'Analytics' && (
-                    <WorkforceAnalytics store={store} />
+                    <Suspense fallback={<ChartFallback height="h-80" />}>
+                        <WorkforceAnalytics store={store} />
+                    </Suspense>
                 )}
             </div>
 
@@ -713,597 +733,4 @@ const CurrencyDollarIcon = ({className}: {className?: string}) => <Icon name="cu
 const ChartBarIcon = ({className}: {className?: string}) => <Icon name="chart-bar" className={className} />;
 
 // Workforce Analytics Component
-const WorkforceAnalytics: React.FC<{ store: AppStore }> = ({ store }) => {
-  const { users, timeEntries, leaveRequests, performanceEvaluations, userTrainings, skillAssessments } = store;
-  
-  const [activeTab, setActiveTab] = useState<'overview' | 'attendance' | 'performance' | 'training' | 'skills'>('overview');
-  
-  const analyticsTabs = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'attendance', label: 'Attendance' },
-    { id: 'performance', label: 'Performance' },
-    { id: 'training', label: 'Training' },
-    { id: 'skills', label: 'Skills' }
-  ];
-  
-  // Overview Analytics
-  const overviewStats = useMemo(() => {
-    const totalEmployees = users ? users.length : 0;
-    const activeEmployees = users ? users.filter(u => u.status === 'Active' || !u.status).length : 0;
-    
-    // Attendance stats
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const presentToday = timeEntries ? timeEntries.filter(entry => {
-      const entryDate = new Date(entry.date);
-      entryDate.setHours(0, 0, 0, 0);
-      return entryDate.getTime() === today.getTime() && entry.clockOut;
-    }).length : 0;
-    
-    // Leave stats
-    const pendingLeaves = leaveRequests ? leaveRequests.filter(req => req.status === 'pending').length : 0;
-    
-    // Training completion
-    const totalTrainings = userTrainings ? userTrainings.length : 0;
-    const completedTrainings = userTrainings ? userTrainings.filter(t => t.status === 'completed').length : 0;
-    const trainingCompletionRate = totalTrainings > 0 ? Math.round((completedTrainings / totalTrainings) * 100) : 0;
-    
-    return {
-      totalEmployees,
-      activeEmployees,
-      presentToday,
-      pendingLeaves,
-      trainingCompletionRate,
-      completedTrainings,
-      totalTrainings
-    };
-  }, [users, timeEntries, leaveRequests, userTrainings]);
-  
-  // Department distribution data
-  const departmentData = useMemo(() => {
-    const deptCounts: Record<string, number> = {};
-    (users || []).forEach(user => {
-      const dept = user.department || 'Unassigned';
-      deptCounts[dept] = (deptCounts[dept] || 0) + 1;
-    });
-    
-    return Object.entries(deptCounts).map(([name, value]) => ({
-      name,
-      value
-    }));
-  }, [users]);
-  
-  // Attendance analytics
-  const attendanceData = useMemo(() => {
-    // Get attendance data for the last 7 days
-    const data = [];
-    for (let i = 6; i >= 0; i--) {
-      const date = new Date();
-      date.setDate(date.getDate() - i);
-      date.setHours(0, 0, 0, 0);
-      
-      const dayOfWeek = date.toLocaleDateString('en-US', { weekday: 'short' });
-      
-      const presentCount = (timeEntries || []).filter(entry => {
-        const entryDate = new Date(entry.date);
-        entryDate.setHours(0, 0, 0, 0);
-        return entryDate.getTime() === date.getTime() && entry.clockOut;
-      }).length;
-      
-      data.push({
-        date: dayOfWeek,
-        present: presentCount,
-        absent: (users || []).length - presentCount
-      });
-    }
-    
-    return data;
-  }, [timeEntries, users]);
-  
-  // Performance analytics
-  const performanceData = useMemo(() => {
-    // Average performance ratings by department
-    const deptRatings: Record<string, { total: number, count: number }> = {};
-    
-    (performanceEvaluations || []).forEach(evalItem => {
-      const user = users.find(u => u.id === evalItem.userId);
-      if (!user) return;
-      
-      const dept = user.department || 'Unassigned';
-      if (!deptRatings[dept]) {
-        deptRatings[dept] = { total: 0, count: 0 };
-      }
-      
-      deptRatings[dept].total += evalItem.overallRating;
-      deptRatings[dept].count += 1;
-    });
-    
-    return Object.entries(deptRatings).map(([dept, data]) => ({
-      department: dept,
-      avgRating: data.count > 0 ? parseFloat((data.total / data.count).toFixed(2)) : 0
-    })).sort((a, b) => b.avgRating - a.avgRating);
-  }, [performanceEvaluations, users]);
-  
-  // Training analytics
-  const trainingData = useMemo(() => {
-    // Training completion by category
-    const categoryStats: Record<string, { assigned: number, completed: number }> = {};
-    
-    (userTrainings || []).forEach(training => {
-      const course = store.trainingCourses.find(c => c.id === training.courseId);
-      if (!course) return;
-      
-      const category = course.category || 'Uncategorized';
-      if (!categoryStats[category]) {
-        categoryStats[category] = { assigned: 0, completed: 0 };
-      }
-      
-      categoryStats[category].assigned += 1;
-      if (training.status === 'completed') {
-        categoryStats[category].completed += 1;
-      }
-    });
-    
-    return Object.entries(categoryStats).map(([category, stats]) => ({
-      category,
-      assigned: stats.assigned,
-      completed: stats.completed,
-      completionRate: stats.assigned > 0 ? Math.round((stats.completed / stats.assigned) * 100) : 0
-    }));
-  }, [userTrainings, store.trainingCourses]);
-  
-  // Skills analytics
-  const skillsData = useMemo(() => {
-    // Average skill scores by skill category
-    const skillScores: Record<string, { total: number, count: number }> = {};
-    
-    (skillAssessments || []).forEach(assessment => {
-      const skill = store.skills.find(s => s.id === assessment.skillId);
-      if (!skill) return;
-      
-      const category = skill.category || 'Uncategorized';
-      if (!skillScores[category]) {
-        skillScores[category] = { total: 0, count: 0 };
-      }
-      
-      skillScores[category].total += assessment.score;
-      skillScores[category].count += 1;
-    });
-    
-    return Object.entries(skillScores).map(([category, data]) => ({
-      subject: category,
-      A: data.count > 0 ? parseFloat((data.total / data.count).toFixed(2)) : 0,
-      fullMark: 100
-    }));
-  }, [skillAssessments, store.skills]);
-  
-  // Colors for charts
-  const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884D8', '#82CA9D'];
-  
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h2 className="text-2xl font-bold text-slate-900 dark:text-white">Workforce Analytics</h2>
-        <CompactTabs 
-          tabs={analyticsTabs}
-          activeTab={activeTab}
-          onTabChange={setActiveTab}
-          className="rounded-lg border border-slate-200 dark:border-slate-700"
-        />
-      </div>
-      
-      {activeTab === 'overview' && (
-        <div className="space-y-6">
-          {/* Stats Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            <StatCard 
-              title="Total Employees" 
-              value={overviewStats.totalEmployees} 
-              icon={
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-                </svg>
-              } 
-              color="bg-blue-50 dark:bg-blue-900/20" 
-            />
-            <StatCard 
-              title="Present Today" 
-              value={overviewStats.presentToday} 
-              icon={
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 text-green-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-              } 
-              color="bg-green-50 dark:bg-green-900/20" 
-            />
-            <StatCard 
-              title="Training Completion" 
-              value={`${overviewStats.trainingCompletionRate}%`} 
-              icon={
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 text-indigo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-                </svg>
-              } 
-              color="bg-indigo-50 dark:bg-indigo-900/20" 
-            />
-            <StatCard 
-              title="Pending Leaves" 
-              value={overviewStats.pendingLeaves} 
-              icon={
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                </svg>
-              } 
-              color="bg-amber-50 dark:bg-amber-900/20" 
-            />
-          </div>
-          
-          {/* Charts */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-              <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Department Distribution</h3>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height={288}>
-                  <PieChart>
-                    <Pie
-                      data={departmentData}
-                      cx="50%"
-                      cy="50%"
-                      labelLine={false}
-                      outerRadius={80}
-                      fill="#8884d8"
-                      dataKey="value"
-                      label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                    >
-                      {departmentData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip />
-                    <Legend />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-            
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-              <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Performance Overview</h3>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height={288}>
-                  <BarChart data={performanceData} layout="vertical" margin={{ left: 20 }}>
-                    <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} />
-                    <XAxis type="number" hide />
-                    <YAxis dataKey="department" type="category" width={100} tick={{ fill: '#94a3b8', fontSize: 12 }} axisLine={false} tickLine={false} />
-                    <Tooltip cursor={{fill: 'transparent'}} contentStyle={{ borderRadius: '8px', border: 'none', backgroundColor: '#1e293b', color: '#fff' }} />
-                    <Bar dataKey="avgRating" fill="#6366f1" radius={[0, 4, 4, 0]} barSize={24}>
-                      {performanceData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-      
-      {activeTab === 'attendance' && (
-        <div className="space-y-6">
-          <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-            <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Weekly Attendance Trend</h3>
-            <div className="h-80">
-              <ResponsiveContainer width="100%" height={288}>
-                <BarChart data={attendanceData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="date" />
-                  <YAxis />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="present" name="Present" fill="#10B981" />
-                  <Bar dataKey="absent" name="Absent" fill="#EF4444" />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-          
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-              <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Leave Requests</h3>
-              <div className="space-y-4">
-                {(leaveRequests || []).slice(0, 5).map(request => {
-                  const user = users.find(u => u.id === request.userId);
-                  return (
-                    <div key={request.id} className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/30 rounded-lg">
-                      <div>
-                        <div className="font-medium text-slate-900 dark:text-white">{user?.name || 'Unknown User'}</div>
-                        <div className="text-sm text-slate-500 dark:text-slate-400">
-                          {new Date(request.startDate).toLocaleDateString()} - {new Date(request.endDate).toLocaleDateString()}
-                        </div>
-                      </div>
-                      <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-                        request.status === 'approved' ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' :
-                        request.status === 'pending' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' :
-                        request.status === 'rejected' ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' :
-                        'bg-slate-100 text-slate-800 dark:bg-slate-900/30 dark:text-slate-400'
-                      }`}>
-                        {request.status.charAt(0).toUpperCase() + request.status.slice(1)}
-                      </span>
-                    </div>
-                  );
-                })}
-                {(leaveRequests || []).length === 0 && (
-                  <div className="text-center py-8 text-slate-500 dark:text-slate-400">
-                    No recent leave requests
-                  </div>
-                )}
-              </div>
-            </div>
-            
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-              <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Late Arrivals</h3>
-              <div className="space-y-4">
-                {(timeEntries || []).filter(entry => entry.clockIn.getHours() >= 9).slice(0, 5).map(entry => {
-                  const user = users.find(u => u.id === entry.userId);
-                  return (
-                    <div key={entry.id} className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/30 rounded-lg">
-                      <div>
-                        <div className="font-medium text-slate-900 dark:text-white">{user?.name || 'Unknown User'}</div>
-                        <div className="text-sm text-slate-500 dark:text-slate-400">
-                          {new Date(entry.date).toLocaleDateString()} - Clock in: {new Date(entry.clockIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-                {(timeEntries || []).filter(entry => entry.clockIn.getHours() >= 9).length === 0 && (
-                  <div className="text-center py-8 text-slate-500 dark:text-slate-400">
-                    No late arrivals this week
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-      
-      {activeTab === 'performance' && (
-        <div className="space-y-6">
-          <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-            <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Performance Ratings by Department</h3>
-            <div className="h-80">
-              <ResponsiveContainer width="100%" height={288}>
-                <BarChart data={performanceData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="department" />
-                  <YAxis domain={[0, 5]} />
-                  <Tooltip />
-                  <Bar dataKey="avgRating" name="Average Rating" fill="#8B5CF6" />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-          
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-              <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Top Performers</h3>
-              <div className="text-center py-8">
-                <div className="text-slate-400 mb-2">🏆</div>
-                <h4 className="text-sm font-medium text-slate-600 dark:text-slate-400 mb-1">No Performance Data</h4>
-                <p className="text-xs text-slate-500 dark:text-slate-500">
-                  Connect performance tracking to enable top performer metrics.
-                </p>
-              </div>
-            </div>
-            
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-              <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Performance Distribution</h3>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height={288}>
-                  <PieChart>
-                    <Pie
-                      data={[
-                        { name: 'Excellent (4.5-5)', value: (performanceEvaluations || []).filter(e => e.overallRating >= 4.5).length },
-                        { name: 'Good (3.5-4.4)', value: (performanceEvaluations || []).filter(e => e.overallRating >= 3.5 && e.overallRating < 4.5).length },
-                        { name: 'Average (2.5-3.4)', value: (performanceEvaluations || []).filter(e => e.overallRating >= 2.5 && e.overallRating < 3.5).length },
-                        { name: 'Below Average (<2.5)', value: (performanceEvaluations || []).filter(e => e.overallRating < 2.5).length }
-                      ]}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={60}
-                      outerRadius={80}
-                      fill="#8884d8"
-                      paddingAngle={5}
-                      dataKey="value"
-                      label
-                    >
-                      {[
-                        { name: 'Excellent (4.5-5)', value: (performanceEvaluations || []).filter(e => e.overallRating >= 4.5).length },
-                        { name: 'Good (3.5-4.4)', value: (performanceEvaluations || []).filter(e => e.overallRating >= 3.5 && e.overallRating < 4.5).length },
-                        { name: 'Average (2.5-3.4)', value: (performanceEvaluations || []).filter(e => e.overallRating >= 2.5 && e.overallRating < 3.5).length },
-                        { name: 'Below Average (<2.5)', value: (performanceEvaluations || []).filter(e => e.overallRating < 2.5).length }
-                      ].map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip />
-                    <Legend />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-      
-      {activeTab === 'training' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-            <StatCard 
-              title="Total Trainings" 
-              value={overviewStats.totalTrainings} 
-              icon={
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-                </svg>
-              } 
-              color="bg-blue-50 dark:bg-blue-900/20" 
-            />
-            <StatCard 
-              title="Completed" 
-              value={overviewStats.completedTrainings} 
-              icon={
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 text-green-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-              } 
-              color="bg-green-50 dark:bg-green-900/20" 
-            />
-            <StatCard 
-              title="Completion Rate" 
-              value={`${overviewStats.trainingCompletionRate}%`} 
-              icon={
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6 text-indigo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-                </svg>
-              } 
-              color="bg-indigo-50 dark:bg-indigo-900/20" 
-            />
-          </div>
-          
-          <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-            <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Training Completion by Category</h3>
-            <div className="h-80">
-              <ResponsiveContainer width="100%" height={288}>
-                <BarChart data={trainingData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="category" />
-                  <YAxis />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="assigned" name="Assigned" fill="#94A3B8" />
-                  <Bar dataKey="completed" name="Completed" fill="#10B981" />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-          
-          <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-            <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Recent Training Activities</h3>
-            <div className="space-y-4">
-              {(userTrainings || []).slice(0, 5).map(training => {
-                const user = users.find(u => u.id === training.userId);
-                const course = store.trainingCourses.find(c => c.id === training.courseId);
-                return (
-                  <div key={training.id} className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/30 rounded-lg">
-                    <div>
-                      <div className="font-medium text-slate-900 dark:text-white">{user?.name || 'Unknown User'}</div>
-                      <div className="text-sm text-slate-500 dark:text-slate-400">
-                        {course?.title || 'Unknown Course'} - {training.status.charAt(0).toUpperCase() + training.status.slice(1)}
-                      </div>
-                    </div>
-                    <div className="text-sm text-slate-500 dark:text-slate-400">
-                      {training.assignedDate.toLocaleDateString()}
-                    </div>
-                  </div>
-                );
-              })}
-              {(userTrainings || []).length === 0 && (
-                <div className="text-center py-8 text-slate-500 dark:text-slate-400">
-                  No training activities recorded
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-      
-      {activeTab === 'skills' && (
-        <div className="space-y-6">
-          <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-            <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Skill Proficiency Radar</h3>
-            <div className="h-80">
-              <ResponsiveContainer width="100%" height={288}>
-                <RadarChart cx="50%" cy="50%" outerRadius="80%" data={skillsData}>
-                  <PolarGrid />
-                  <PolarAngleAxis dataKey="subject" />
-                  <PolarRadiusAxis angle={30} domain={[0, 100]} />
-                  <Radar name="Skill Score" dataKey="A" stroke="#8884d8" fill="#8884d8" fillOpacity={0.6} />
-                  <Tooltip />
-                </RadarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-          
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-              <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Top Skill Assessments</h3>
-              <div className="space-y-4">
-                {(skillAssessments || [])
-                  .sort((a, b) => b.score - a.score)
-                  .slice(0, 5)
-                  .map(assessment => {
-                    const user = users.find(u => u.id === assessment.userId);
-                    const skill = store.skills.find(s => s.id === assessment.skillId);
-                    return (
-                      <div key={assessment.id} className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/30 rounded-lg">
-                        <div>
-                          <div className="font-medium text-slate-900 dark:text-white">{user?.name || 'Unknown User'}</div>
-                          <div className="text-sm text-slate-500 dark:text-slate-400">
-                            {skill?.name || 'Unknown Skill'} - {skill?.category || 'Uncategorized'}
-                          </div>
-                        </div>
-                        <div className="flex items-center">
-                          <span className="text-lg font-bold text-slate-900 dark:text-white mr-2">{assessment.score}</span>
-                          <div className="w-24 bg-slate-200 rounded-full h-2 dark:bg-slate-700">
-                            <div 
-                              className="bg-indigo-600 h-2 rounded-full" 
-                              style={{ width: `${assessment.score}%` }}
-                            ></div>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                {(skillAssessments || []).length === 0 && (
-                  <div className="text-center py-8 text-slate-500 dark:text-slate-400">
-                    No skill assessments recorded
-                  </div>
-                )}
-              </div>
-            </div>
-            
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-              <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Skills by Category</h3>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height={288}>
-                  <PieChart>
-                    <Pie
-                      data={skillsData}
-                      cx="50%"
-                      cy="50%"
-                      labelLine={false}
-                      outerRadius={80}
-                      fill="#8884d8"
-                      dataKey="A"
-                      nameKey="subject"
-                      label={({ subject, percent }) => `${subject} ${(percent * 100).toFixed(0)}%`}
-                    >
-                      {skillsData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip formatter={(value) => [`${value}%`, 'Average Score']} />
-                    <Legend />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
 export default HRM;

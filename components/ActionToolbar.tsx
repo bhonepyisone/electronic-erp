@@ -1,5 +1,6 @@
 import React from 'react';
 import { Button } from 'antd';
+import HoverHint from './HoverHint';
 
 interface ButtonConfig {
   id: string;
@@ -46,17 +47,19 @@ const ActionToolbar: React.FC<ActionToolbarProps> = ({
         }
         
         return (
-          <Button
-            key={button.id}
-            type={type}
-            danger={danger}
-            onClick={button.onClick}
-            disabled={button.disabled}
-            className="flex-grow sm:flex-grow-0 flex items-center gap-2 whitespace-nowrap"
-          >
-            {button.icon && <span className="flex items-center">{button.icon}</span>}
-            <span>{button.label}</span>
-          </Button>
+          <HoverHint key={button.id} label={button.label}>
+            <Button
+              type={type}
+              danger={danger}
+              onClick={button.onClick}
+              disabled={button.disabled}
+              aria-label={button.label}
+              title={button.label}
+              className="!flex !h-8 !w-8 !min-w-0 !items-center !justify-center !rounded-lg !p-0"
+            >
+              {button.icon && <span className="flex items-center justify-center">{button.icon}</span>}
+            </Button>
+          </HoverHint>
         );
       })}
     </div>

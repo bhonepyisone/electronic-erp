@@ -4,13 +4,10 @@ import type { AppStore, Task, TaskStatus, User, TaskHistory } from '../types';
 
 const Task: React.FC<{ store: AppStore }> = ({ store }) => {
     const { tasks, users, addTask, updateTask, currentUser } = store;
-
-    // Add loading state for tasks
-    const [isLoadingTasks, setIsLoadingTasks] = useState(true);
-    const [tasksLoadError, setTasksLoadError] = useState<string | null>(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [editingTask, setEditingTask] = useState<Task | null>(null);
     const [showHistory, setShowHistory] = useState<{ [taskId: string]: boolean }>({});
+    const userMap = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
 
     // Tasks by status memoization
     const tasksByStatus = useMemo(() => {
@@ -20,63 +17,6 @@ const Task: React.FC<{ store: AppStore }> = ({ store }) => {
             return acc;
         }, {} as Record<TaskStatus, Task[]>);
     }, [tasks]);
-
-    // Monitor tasks loading
-    useEffect(() => {
-        let timer: NodeJS.Timeout | undefined;
-        if (store.currentUser) {
-            timer = setTimeout(() => {
-                // Always finish loading after timeout, don't set error here
-                // Task availability is handled by the second effect
-                setIsLoadingTasks(false);
-            }, 3000);
-        }
-
-        return () => {
-            if (timer) clearTimeout(timer);
-        };
-    }, [store.currentUser]);
-
-    // Reset error when tasks load
-    useEffect(() => {
-        const hasTasks = tasks.length > 0;
-        if (hasTasks && (isLoadingTasks || tasksLoadError)) {
-            // eslint-disable-next-line react-hooks/set-state-in-effect
-            setTasksLoadError(null);
-            // eslint-disable-next-line react-hooks/set-state-in-effect
-            setIsLoadingTasks(false);
-        }
-    }, [tasks.length, isLoadingTasks, tasksLoadError]);
-
-    // Show loading state or error
-    if (isLoadingTasks) {
-        return (
-            <div className="space-y-6">
-                <div className="bg-white dark:bg-slate-800 p-8 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-                    <p className="text-slate-600 dark:text-slate-400">Loading tasks...</p>
-                </div>
-            </div>
-        );
-    }
-
-    if (tasksLoadError) {
-        return (
-            <div className="space-y-6">
-                <div className="bg-red-50 dark:bg-red-900/20 p-8 rounded-xl shadow-sm border border-red-200 dark:border-red-800 text-center">
-                    <div className="text-red-500 mb-4">⚠️</div>
-                    <h3 className="text-lg font-semibold text-red-800 dark:text-red-400 mb-2">Unable to Load Tasks</h3>
-                    <p className="text-red-600 dark:text-red-300 mb-4">{tasksLoadError}</p>
-                    <Button
-                        type="primary"
-                        onClick={() => window.location.reload()}
-                    >
-                        Refresh Page
-                    </Button>
-                </div>
-            </div>
-        );
-    }
 
     const openEditModal = (task: Task) => {
         setEditingTask(task);
@@ -112,7 +52,7 @@ const Task: React.FC<{ store: AppStore }> = ({ store }) => {
                                 <TaskCard 
                                     key={task.id} 
                                     task={task} 
-                                    users={users} 
+                                    userMap={userMap}
                                     onEdit={() => openEditModal(task)} 
                                     onStatusChange={(newStatus) => updateTask(task.id, { status: newStatus })} 
                                     onToggleHistory={() => toggleHistory(task.id)}
@@ -131,14 +71,14 @@ const Task: React.FC<{ store: AppStore }> = ({ store }) => {
 
 const TaskCard: React.FC<{
     task: Task;
-    users: User[];
+    userMap: Map<string, User>;
     onEdit: () => void;
     onStatusChange: (status: TaskStatus) => void;
     onToggleHistory: () => void;
     showHistory: boolean;
-}> = ({ task, users, onEdit, onStatusChange, onToggleHistory, showHistory }) => {
-    const assignee = users.find(u => u.id === task.assigneeId);
-    const creator = users.find(u => u.id === task.creatorId);
+}> = ({ task, userMap, onEdit, onStatusChange, onToggleHistory, showHistory }) => {
+    const assignee = task.assigneeId ? userMap.get(task.assigneeId) : undefined;
+    const creator = task.creatorId ? userMap.get(task.creatorId) : undefined;
 
     const statusColors: Record<TaskStatus, string> = {
         'To Do': 'bg-slate-200 text-slate-800 dark:bg-slate-600 dark:text-slate-200',
@@ -184,7 +124,7 @@ const TaskCard: React.FC<{
                     <h4 className="text-sm font-bold mb-2">History</h4>
                     <div className="space-y-2 max-h-40 overflow-y-auto">
                         {sortedHistory.map(historyItem => {
-                            const user = users.find(u => u.id === historyItem.userId);
+                            const user = historyItem.userId ? userMap.get(historyItem.userId) : undefined;
                             return (
                                 <div key={historyItem.id} className="text-xs p-2 bg-slate-50 dark:bg-slate-700 rounded">
                                     <div className="flex justify-between">
@@ -197,7 +137,7 @@ const TaskCard: React.FC<{
                                             <span>Updated <strong>{historyItem.fieldName}</strong> from "{historyItem.oldValue}" to "{historyItem.newValue}"</span>
                                         )}
                                         {historyItem.action === 'assigned' && (
-                                            <span>Assigned task to {users.find(u => u.id === historyItem.newValue)?.name || 'Unassigned'}</span>
+                                            <span>Assigned task to {historyItem.newValue ? userMap.get(historyItem.newValue)?.name : undefined || 'Unassigned'}</span>
                                         )}
                                         {historyItem.action === 'status_changed' && (
                                             <span>Changed status from <strong>{historyItem.oldValue}</strong> to <strong>{historyItem.newValue}</strong></span>

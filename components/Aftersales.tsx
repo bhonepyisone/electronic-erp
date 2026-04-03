@@ -2,6 +2,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import type { AppStore, CartItem } from '../types';
 import { Table, Tag } from 'antd';
+import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 
 interface SoldItem extends CartItem {
     transactionId: string;
@@ -16,6 +17,14 @@ interface SoldItem extends CartItem {
 
 const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
     const { sales, products } = store;
+    const getSafeDate = (value: unknown): Date => {
+        if (value instanceof Date) return value;
+        if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+            return (value as { toDate: () => Date }).toDate();
+        }
+        const parsed = new Date(value as string | number | Date);
+        return Number.isNaN(parsed.getTime()) ? new Date(0) : parsed;
+    };
     
     // Debug sales data
     useEffect(() => {
@@ -60,10 +69,10 @@ const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
 
     const soldItems: SoldItem[] = useMemo(() => {
         const items: SoldItem[] = [];
-        sales.forEach(sale => {
-            if (sale.type === 'Sale' && sale.fulfillmentStatus === 'Delivered') { // Only track actual sales that are delivered
+        (sales || []).forEach(sale => {
+            if (sale.type === 'Sale' && sale.fulfillmentStatus === 'Delivered' && Array.isArray(sale.items)) { // Only track actual sales that are delivered
                 sale.items.forEach(item => {
-                    const expiry = calculateExpiry(new Date(sale.date), item.warranty);
+                    const expiry = calculateExpiry(getSafeDate(sale.date), item.warranty);
                     let status: SoldItem['warrantyStatus'] = 'None';
                     let daysRemaining: number | undefined = undefined;
                     
@@ -74,12 +83,12 @@ const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
                         daysRemaining = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
                     }
                     
-                    const product = products.find(p => p.id === item.productId);
+                    const product = (products || []).find(p => p.id === item.productId);
 
                     items.push({
                         ...item,
                         transactionId: sale.id,
-                        saleDate: new Date(sale.date),
+                        saleDate: getSafeDate(sale.date),
                         customerName: sale.customerName,
                         customerId: sale.customerId,
                         warrantyExpiry: expiry,
@@ -97,9 +106,9 @@ const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
     const filteredItems = useMemo(() => {
         return soldItems.filter(item => {
             const matchesSearch = 
-                (item.productName.toLowerCase().includes(searchTerm.toLowerCase())) ||
+                ((item.productName || '').toLowerCase().includes(searchTerm.toLowerCase())) ||
                 (item.sku?.toLowerCase().includes(searchTerm.toLowerCase()) || '') ||
-                (item.transactionId.toLowerCase().includes(searchTerm.toLowerCase())) ||
+                ((item.transactionId || '').toLowerCase().includes(searchTerm.toLowerCase())) ||
                 (item.customerName?.toLowerCase().includes(searchTerm.toLowerCase()) || '');
             
             const matchesFilter = filterStatus === 'All' || item.warrantyStatus === filterStatus;
@@ -112,46 +121,46 @@ const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
         setSearchTerm('');
         setFilterStatus('All');
     };
+    const activeFilterCount = (searchTerm.trim() ? 1 : 0) + (filterStatus !== 'All' ? 1 : 0);
 
     return (
         <div className="space-y-6">
              <div className="flex flex-wrap justify-between items-center gap-4">
             </div>
 
-            <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <div className="flex justify-between items-center mb-4 border-b border-slate-100 dark:border-slate-700 pb-2">
-                    <h2 className="text-sm font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Lookup & Filters</h2>
-                    <button onClick={clearFilters} className="text-xs text-indigo-600 hover:underline">Reset Filters</button>
-                </div>
-                
-                <div className="flex flex-col gap-4">
-                    <div className="w-full">
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Search</label>
-                        <input 
-                            type="text" 
-                            placeholder="Search by Product, SKU, Customer, or Invoice ID..." 
-                            value={searchTerm} 
-                            onChange={(e) => setSearchTerm(e.target.value)} 
-                            className="input-field w-full" 
+            <CompactFilterBar
+                title="Lookup & Filters"
+                subtitle="Search sold items and narrow warranty follow-up without opening a big filter panel."
+                onReset={clearFilters}
+                resetLabel="Reset Filters"
+                activeFilterCount={activeFilterCount}
+                summary={(
+                    <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-900/70 dark:text-slate-300">
+                        {filteredItems.length} of {soldItems.length}
+                    </div>
+                )}
+            >
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+                    <CompactFilterField label="Search" className="md:col-span-3">
+                        <CompactFilterInput
+                            type="text"
+                            placeholder="Search by Product, SKU, Customer, or Invoice ID..."
+                            value={searchTerm}
+                            onChange={(e) => setSearchTerm(e.target.value)}
                         />
-                    </div>
-                    
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Warranty Status</label>
-                            <select 
-                                value={filterStatus} 
-                                onChange={(e) => setFilterStatus(e.target.value as 'All' | 'Active' | 'Expired')} 
-                                className="input-field w-full"
-                            >
-                                <option value="All">All Warranties</option>
-                                <option value="Active">Active Warranty</option>
-                                <option value="Expired">Expired Warranty</option>
-                            </select>
-                        </div>
-                    </div>
+                    </CompactFilterField>
+                    <CompactFilterField label="Warranty Status">
+                        <CompactFilterSelect
+                            value={filterStatus}
+                            onChange={(e) => setFilterStatus(e.target.value as 'All' | 'Active' | 'Expired')}
+                        >
+                            <option value="All">All Warranties</option>
+                            <option value="Active">Active Warranty</option>
+                            <option value="Expired">Expired Warranty</option>
+                        </CompactFilterSelect>
+                    </CompactFilterField>
                 </div>
-            </div>
+            </CompactFilterBar>
 
             <Table 
                 size="small"
@@ -171,8 +180,8 @@ const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
                     key: 'productDetails',
                     render: (_, record) => (
                         <div>
-                            <div className="font-medium">{record.productName}</div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400">{record.name}</div>
+                            <div className="font-medium">{record.productName || 'Unnamed product'}</div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400">{record.name || '-'}</div>
                             <div className="text-xs font-mono mt-1">SKU: {record.sku || 'N/A'}</div>
                             {record.individualItemsSold && record.individualItemsSold.length > 0 && (
                                 <div className="mt-1">

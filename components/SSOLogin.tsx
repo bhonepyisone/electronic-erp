@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { AppStore } from '../types';
 import { loginWithGoogle, loginWithMicrosoft, loginWithFacebook } from '../utils/authUtils';
+import UniversalLoader from './UniversalLoader';
 
 interface SSOLoginProps {
   store: AppStore;
@@ -143,10 +144,7 @@ const SSOLogin: React.FC<SSOLoginProps> = ({ store, onBackToLogin }) => {
               }`}
             >
               {isLoading ? (
-                <svg className="animate-spin h-5 w-5 text-slate-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
+                <UniversalLoader size="xs" centered={false} label={null} className="shrink-0" />
               ) : (
                 <>
                   <svg className="h-5 w-5" viewBox="0 0 24 24">
@@ -170,10 +168,7 @@ const SSOLogin: React.FC<SSOLoginProps> = ({ store, onBackToLogin }) => {
               }`}
             >
               {isLoading ? (
-                <svg className="animate-spin h-5 w-5 text-slate-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
+                <UniversalLoader size="xs" centered={false} label={null} className="shrink-0" />
               ) : (
                 <>
                   <svg className="h-5 w-5" viewBox="0 0 24 24">
@@ -197,10 +192,7 @@ const SSOLogin: React.FC<SSOLoginProps> = ({ store, onBackToLogin }) => {
               }`}
             >
               {isLoading ? (
-                <svg className="animate-spin h-5 w-5 text-slate-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
+                <UniversalLoader size="xs" centered={false} label={null} className="shrink-0" />
               ) : (
                 <>
                   <svg className="h-5 w-5 text-blue-600" fill="currentColor" viewBox="0 0 24 24">

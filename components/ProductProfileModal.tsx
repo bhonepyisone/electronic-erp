@@ -1,7 +1,8 @@
 
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppStore, Product, ProductVariant, ProductHistoryEntry } from '../types';
 import CompactTabs from './CompactTabs';
+import CompactFilterBar, { CompactFilterChipGroup, CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 import toast from 'react-hot-toast';
 import { cloudinaryService } from '../services/cloudinary';
@@ -11,6 +12,35 @@ const generateUniqueId = (() => {
   let counter = 0;
   return (prefix: string = 'id') => `${prefix}_${counter++}`;
 })();
+
+type ProductStatusValue = NonNullable<Product['productStatus']>;
+
+type ProductIndividualItem = NonNullable<NonNullable<ProductVariant['individualItems']>[number]>;
+
+type BodyPhotoField = 'bodyAPhoto' | 'bodyBPhoto' | 'bodyCPhoto' | 'bodyDPhoto';
+
+type DeviceNavigatorStatusFilter = 'all' | 'Ready' | 'Service' | 'unassigned';
+type DeviceNavigatorQcFilter = 'all' | 'all-pass' | 'has-fail' | 'pending';
+type DeviceNavigatorPhotoFilter = 'all' | 'none' | 'partial' | 'complete';
+type DeviceNavigatorIdentityFilter = 'all' | 'complete' | 'missing-serial' | 'missing-rfid' | 'missing-location';
+type DeviceNavigatorAttentionFlag =
+    | 'ready'
+    | 'service'
+    | 'qc-fail'
+    | 'qc-pending'
+    | 'missing-serial'
+    | 'missing-rfid'
+    | 'missing-location'
+    | 'missing-photos';
+
+const QC_FIELDS = [
+    { key: 'keyboardTest', label: 'KB' },
+    { key: 'displayTest', label: 'Disp' },
+    { key: 'portsTest', label: 'Port' },
+    { key: 'speakerTest', label: 'Spk' },
+    { key: 'micTest', label: 'Mic' },
+    { key: 'cameraTest', label: 'Cam' }
+] as const;
 
 interface ProductProfileModalProps {
     product: Product | null;
@@ -22,6 +52,7 @@ interface ProductProfileModalProps {
 
 const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onClose, store, readOnly = false, initialTab = 'general' }) => {
     const { addProduct, updateProduct, productCategories, appSettings, updateProductMarketingContent, addToPrintQueue } = store;
+    const isEditingExistingProduct = !!product?.id;
     const [activeTab, setActiveTab] = useState(initialTab);
     const [showNotification, setShowNotification] = useState(false);
     const [notificationMessage, setNotificationMessage] = useState('');
@@ -49,6 +80,141 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" /></svg>
         </button>
     );
+
+    const ScopeBadge = ({ children, tone = 'device' }: { children: React.ReactNode; tone?: 'device' | 'shared' }) => (
+        <span
+            className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide ${
+                tone === 'device'
+                    ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-200'
+                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+            }`}
+        >
+            {children}
+        </span>
+    );
+
+    const ScopeBanner = ({
+        title,
+        description,
+        tone = 'device'
+    }: {
+        title: string;
+        description: string;
+        tone?: 'device' | 'shared';
+    }) => (
+        <div
+            className={`rounded-xl border px-4 py-3 ${
+                tone === 'device'
+                    ? 'border-indigo-200 bg-indigo-50/80 text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/30 dark:text-indigo-100'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-200'
+            }`}
+        >
+            <div className="flex flex-wrap items-center gap-2">
+                <ScopeBadge tone={tone}>{tone === 'device' ? 'Per Device ID' : 'Shared Scope'}</ScopeBadge>
+                <div className="text-sm font-semibold">{title}</div>
+            </div>
+            <p className="mt-2 text-sm leading-6 opacity-90">{description}</p>
+        </div>
+    );
+
+    const normalizeVariantProductStatus = (status?: ProductVariant['productStatus'] | ''): ProductVariant['productStatus'] | undefined => {
+        return status === 'Ready' || status === 'Service' ? status : undefined;
+    };
+
+    const normalizeItemProductStatus = (status?: ProductIndividualItem['productStatus'] | ''): ProductIndividualItem['productStatus'] | undefined => {
+        return status === 'Ready' || status === 'Service' ? status : undefined;
+    };
+
+    const defaultNewProductStatus: Product['productStatus'] = 'Ready';
+    const defaultNewCondition: NonNullable<Product['condition']> = 'Used';
+
+    const hydrateIndividualItem = (
+        item: ProductIndividualItem,
+        variant: ProductVariant
+    ): ProductIndividualItem => ({
+        ...item,
+        productStatus: normalizeItemProductStatus(item.productStatus || variant.productStatus || product?.productStatus),
+        processor: item.processor ?? variant.processor,
+        cores: item.cores ?? variant.cores,
+        ramSlot1: item.ramSlot1 ?? variant.ramSlot1,
+        ramSlot2: item.ramSlot2 ?? variant.ramSlot2,
+        ramSlot3: item.ramSlot3 ?? variant.ramSlot3,
+        ramSlot4: item.ramSlot4 ?? variant.ramSlot4,
+        storage: item.storage ?? variant.storage,
+        storageUpgrade: item.storageUpgrade ?? variant.storageUpgrade,
+        graphicsGpu: item.graphicsGpu ?? variant.graphicsGpu,
+        resolution: item.resolution ?? variant.resolution,
+        touchscreen: item.touchscreen ?? variant.touchscreen,
+        webcam: item.webcam ?? variant.webcam,
+        backlitKb: item.backlitKb ?? variant.backlitKb,
+        fingerprint: item.fingerprint ?? variant.fingerprint,
+        wifiStandard: item.wifiStandard ?? variant.wifiStandard,
+        portType: item.portType ?? variant.portType,
+        simNetwork: item.simNetwork ?? variant.simNetwork,
+        batteryCondition: item.batteryCondition ?? product?.batteryCondition,
+        batteryHealth: item.batteryHealth ?? variant.batteryHealth,
+        batteryCycles: item.batteryCycles ?? variant.batteryCycles,
+        designCapacity: item.designCapacity ?? variant.designCapacity,
+        fullChargeCap: item.fullChargeCap ?? variant.fullChargeCap,
+        os: item.os ?? variant.os,
+        keyboardTest: item.keyboardTest ?? variant.keyboardTest,
+        displayTest: item.displayTest ?? variant.displayTest,
+        portsTest: item.portsTest ?? variant.portsTest,
+        speakerTest: item.speakerTest ?? variant.speakerTest,
+        micTest: item.micTest ?? variant.micTest,
+        cameraTest: item.cameraTest ?? variant.cameraTest,
+        bodyAPhoto: item.bodyAPhoto ?? variant.bodyAPhoto,
+        bodyBPhoto: item.bodyBPhoto ?? variant.bodyBPhoto,
+        bodyCPhoto: item.bodyCPhoto ?? variant.bodyCPhoto,
+        bodyDPhoto: item.bodyDPhoto ?? variant.bodyDPhoto,
+        warranty: item.warranty ?? variant.warranty,
+        serialNumber: item.serialNumber ?? variant.serialNumber,
+        rfidTag: item.rfidTag ?? variant.rfidTag,
+        batchNumber: item.batchNumber ?? variant.batchNumber,
+        expiryDate: item.expiryDate ?? variant.expiryDate,
+        condition: item.condition ?? formData.condition ?? product?.condition ?? defaultNewCondition,
+        notes: item.notes ?? variant.notes
+    });
+
+    const deriveVariantProductStatusFromItems = (
+        variant: ProductVariant,
+        fallback?: ProductStatusValue
+    ): ProductVariant['productStatus'] | undefined => {
+        const itemStatuses = (variant.individualItems || [])
+            .map((item) => normalizeItemProductStatus(item.productStatus))
+            .filter((status): status is ProductStatusValue => !!status);
+
+        if (itemStatuses.length === 0) {
+            return normalizeVariantProductStatus(variant.productStatus || fallback);
+        }
+
+        const uniqueStatuses = Array.from(new Set(itemStatuses));
+        if (uniqueStatuses.length === 1) {
+            return uniqueStatuses[0];
+        }
+
+        return uniqueStatuses.includes('Ready') ? 'Ready' : 'Service';
+    };
+
+    const deriveProductStatusFromVariants = (
+        variants: ProductVariant[],
+        fallback?: Product['productStatus']
+    ): Product['productStatus'] | undefined => {
+        const variantStatuses = variants
+            .map((variant) => deriveVariantProductStatusFromItems(variant, fallback))
+            .filter((status): status is NonNullable<Product['productStatus']> => !!status);
+
+        if (variantStatuses.length === 0) {
+            return fallback;
+        }
+
+        const uniqueStatuses = Array.from(new Set(variantStatuses));
+        if (uniqueStatuses.length === 1) {
+            return uniqueStatuses[0];
+        }
+
+        return uniqueStatuses.includes('Ready') ? 'Ready' : 'Service';
+    };
     
     // Form State
     const [formData, setFormData] = useState<Omit<Product, 'id' | 'createdAt'>>({
@@ -63,10 +229,11 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         specs: product?.specs || '',
         remark: product?.remark || '',
         images: product?.images || [],
-        variants: product?.variants || [{ 
+        variants: (product?.variants || [{ 
             id: generateUniqueId('v'),
             productId: '', 
             name: 'Standard', 
+            productStatus: isEditingExistingProduct ? product?.productStatus || undefined : defaultNewProductStatus,
             costPrice: 0, 
             salePrice: 0, 
             wholesalePrice: 0, 
@@ -94,7 +261,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             wifiStandard: '',
             portType: '',
             simNetwork: '',
-            batteryHealth: 100,
+            batteryHealth: undefined,
             batteryCycles: 0,
             designCapacity: '',
             fullChargeCap: '',
@@ -119,11 +286,15 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             notes: '',
             price: 0,
             qty: 0
-        }],
+        }]).map((variant) => ({
+            ...variant,
+            individualItems: variant.individualItems?.map((item) => hydrateIndividualItem(item, variant)),
+            productStatus: normalizeVariantProductStatus(variant.productStatus || (isEditingExistingProduct ? product?.productStatus : defaultNewProductStatus))
+        })),
         salesType: product?.salesType || 'Both',
         marketplaceTargets: product?.marketplaceTargets || [],
-        condition: product?.condition || 'New',
-        productStatus: product?.productStatus || undefined, // New field
+        condition: isEditingExistingProduct ? product?.condition || defaultNewCondition : defaultNewCondition,
+        productStatus: isEditingExistingProduct ? product?.productStatus || defaultNewProductStatus : defaultNewProductStatus,
         history: product?.history || [], // Initialize with existing history
         batteryCondition: product?.batteryCondition, // Battery condition
         canUpgradeRAM: product?.canUpgradeRAM || false, // RAM upgrade capability
@@ -137,21 +308,169 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
     const bodyPhotoInputRef = useRef<HTMLInputElement>(null);
     const [bodyPhotoTarget, setBodyPhotoTarget] = useState<{
         variantIndex: number;
-        field: 'bodyAPhoto' | 'bodyBPhoto' | 'bodyCPhoto' | 'bodyDPhoto';
+        itemId?: string;
+        field: BodyPhotoField;
     } | null>(null);
+    const [selectedDeviceIdsByVariant, setSelectedDeviceIdsByVariant] = useState<Record<string, string>>({});
+    const [deviceNavigatorFilters, setDeviceNavigatorFilters] = useState<{
+        search: string;
+        status: DeviceNavigatorStatusFilter;
+        qc: DeviceNavigatorQcFilter;
+        photos: DeviceNavigatorPhotoFilter;
+        condition: string;
+        identity: DeviceNavigatorIdentityFilter;
+        flags: DeviceNavigatorAttentionFlag[];
+    }>({
+        search: '',
+        status: 'all',
+        qc: 'all',
+        photos: 'all',
+        condition: 'all',
+        identity: 'all',
+        flags: []
+    });
+
+    const hasIndividualDeviceRecords = formData.variants.some((variant) => (variant.individualItems || []).length > 0);
+    const firstVariantWithItemsIndex = formData.variants.findIndex((variant) => (variant.individualItems || []).length > 0);
+    const [selectedWorkspaceVariantIndex, setSelectedWorkspaceVariantIndex] = useState(
+        firstVariantWithItemsIndex >= 0 ? firstVariantWithItemsIndex : 0
+    );
 
     // --- Handlers ---
+
+    const normalizeBatteryConditionInput = (value: string) => {
+        const trimmedValue = value.trim();
+        if (!trimmedValue) return undefined;
+
+        const numericMatch = trimmedValue.match(/^(\d{1,3})(?:\s*%)?$/);
+        if (!numericMatch) {
+            return trimmedValue;
+        }
+
+        const clampedValue = Math.min(100, Math.max(0, Number(numericMatch[1])));
+        return `${clampedValue}%`;
+    };
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
         const { name, value } = e.target;
         setFormData(prev => ({ ...prev, [name]: value }));
     };
 
+    const syncVariantDeviceRecords = (variant: ProductVariant): ProductVariant => {
+        const normalizedQuantity = Math.max(0, Math.trunc(Number.isFinite(Number(variant.quantity)) ? Number(variant.quantity) : 0));
+
+        if (!variant.trackSerials) {
+            return {
+                ...variant,
+                quantity: normalizedQuantity,
+                qty: normalizedQuantity
+            };
+        }
+
+        const baseIdentifier = variant.barcode || variant.sku;
+        const existingItems = (variant.individualItems || []).map((item) => hydrateIndividualItem(item, variant));
+        const soldItemIds = new Set((variant.soldItems || []).filter(Boolean));
+        const preservedSoldItems = existingItems.filter((item) => item.sold || soldItemIds.has(item.id));
+        const nextAvailableCount = Math.max(0, normalizedQuantity - preservedSoldItems.length);
+        const nextItems: ProductIndividualItem[] = [...preservedSoldItems];
+
+        for (let i = 0; i < nextAvailableCount; i += 1) {
+            const sequenceNumber = i + 1;
+            const existingAvailableItem = existingItems.find((item) => !item.sold && !soldItemIds.has(item.id) && item.id === `${variant.id}-item-${sequenceNumber}`);
+
+            nextItems.push(hydrateIndividualItem(existingAvailableItem ? {
+                ...existingAvailableItem,
+                barcode: baseIdentifier ? `${baseIdentifier}-${sequenceNumber}` : existingAvailableItem.barcode
+            } : {
+                id: `${variant.id}-item-${sequenceNumber}`,
+                barcode: baseIdentifier ? `${baseIdentifier}-${sequenceNumber}` : '',
+                sold: false,
+                condition: formData.condition || defaultNewCondition
+            }, variant));
+        }
+
+        const availableItems = nextItems.filter((item) => !item.sold).map((item) => item.id);
+        const soldItems = nextItems.filter((item) => item.sold).map((item) => item.id);
+
+        return {
+            ...variant,
+            quantity: normalizedQuantity,
+            qty: normalizedQuantity,
+            individualItems: nextItems,
+            availableItems,
+            soldItems
+        };
+    };
+
     const handleVariantChange = (index: number, field: keyof ProductVariant, value: any) => {
         const newVariants = [...formData.variants];
-        newVariants[index] = { ...newVariants[index], [field]: value };
+        const nextVariant = syncVariantDeviceRecords({ ...newVariants[index], [field]: value });
+        newVariants[index] = nextVariant;
         setFormData(prev => ({ ...prev, variants: newVariants }));
     };
+
+    const handleIndividualItemChange = (
+        variantIndex: number,
+        itemId: string,
+        field: keyof ProductIndividualItem,
+        value: string | number | boolean | Date | undefined
+    ) => {
+        const newVariants = [...formData.variants];
+        const variant = newVariants[variantIndex];
+        const individualItems = (variant.individualItems || []).map((item) =>
+            item.id === itemId ? { ...item, [field]: value } : item
+        );
+
+        newVariants[variantIndex] = {
+            ...variant,
+            individualItems,
+            productStatus: deriveVariantProductStatusFromItems(
+                { ...variant, individualItems },
+                formData.productStatus
+            )
+        };
+
+        setFormData(prev => ({ ...prev, variants: newVariants }));
+    };
+
+    const getVariantSelectionKey = (variant: ProductVariant, index: number) => variant.id || `variant-${index}`;
+
+    const getSelectedIndividualItem = (variant: ProductVariant, index: number) => {
+        const items = variant.individualItems || [];
+        if (items.length === 0) return null;
+
+        const selectedId = selectedDeviceIdsByVariant[getVariantSelectionKey(variant, index)];
+        return items.find((item) => item.id === selectedId) || items[0];
+    };
+
+    const setSelectedIndividualItem = (variant: ProductVariant, index: number, itemId: string) => {
+        const key = getVariantSelectionKey(variant, index);
+        setSelectedDeviceIdsByVariant((prev) => ({ ...prev, [key]: itemId }));
+    };
+
+    useEffect(() => {
+        const syncedVariants = formData.variants.map((variant) => syncVariantDeviceRecords(variant));
+        const hasChanges = syncedVariants.some((variant, index) => {
+            const currentVariant = formData.variants[index];
+            const currentItems = currentVariant.individualItems || [];
+            const nextItems = variant.individualItems || [];
+
+            if ((currentVariant.quantity || 0) !== (variant.quantity || 0)) return true;
+            if ((currentVariant.qty || 0) !== (variant.qty || 0)) return true;
+            if ((currentVariant.availableItems || []).join('|') !== (variant.availableItems || []).join('|')) return true;
+            if ((currentVariant.soldItems || []).join('|') !== (variant.soldItems || []).join('|')) return true;
+            if (currentItems.length !== nextItems.length) return true;
+
+            return nextItems.some((item, itemIndex) => {
+                const currentItem = currentItems[itemIndex];
+                return !currentItem || currentItem.id !== item.id || currentItem.barcode !== item.barcode;
+            });
+        });
+
+        if (!hasChanges) return;
+
+        setFormData((prev) => ({ ...prev, variants: syncedVariants }));
+    }, [formData.variants]);
 
     const addLabelsForVariant = (variant: ProductVariant) => {
         if (!variant.barcode && !variant.sku) {
@@ -179,7 +498,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                         ram: ramMatch ? ramMatch[1].trim() : (formData.canUpgradeRAM ? 'Upgradable' : ''),
                         storage: storageMatch ? storageMatch[1].trim() : (formData.canUpgradeSSD ? 'Upgradable' : ''),
                         cpu: cpuMatch ? cpuMatch[1].trim() : '',
-                        condition: formData.condition || '',
+                        condition: item.condition || formData.condition || '',
                         price: variant.salePrice || 0
                     });
                     addedCount += 1;
@@ -211,8 +530,8 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         return addedCount;
     };
 
-    const pickBodyPhoto = (variantIndex: number, field: 'bodyAPhoto' | 'bodyBPhoto' | 'bodyCPhoto' | 'bodyDPhoto') => {
-        setBodyPhotoTarget({ variantIndex, field });
+    const pickBodyPhoto = (variantIndex: number, field: BodyPhotoField, itemId?: string) => {
+        setBodyPhotoTarget({ variantIndex, itemId, field });
         bodyPhotoInputRef.current?.click();
     };
 
@@ -229,7 +548,11 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
 
         try {
             const result = await cloudinaryService.uploadProductImage(file, store.currentBranchId, formData.name);
-            handleVariantChange(bodyPhotoTarget.variantIndex, bodyPhotoTarget.field as any, result.secure_url);
+            if (bodyPhotoTarget.itemId) {
+                handleIndividualItemChange(bodyPhotoTarget.variantIndex, bodyPhotoTarget.itemId, bodyPhotoTarget.field, result.secure_url);
+            } else {
+                handleVariantChange(bodyPhotoTarget.variantIndex, bodyPhotoTarget.field as any, result.secure_url);
+            }
             toast.success('Body photo uploaded to Cloudinary.');
         } catch (error) {
             console.error('Body photo upload failed:', error);
@@ -256,29 +579,75 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         return `${formData.brand.substring(0, 2).toUpperCase()}${formData.model.substring(0, 3).toUpperCase()}${formData.category.substring(0, 2).toUpperCase()}${generateUniqueId('').slice(-4)}`;
     };
     
+    const getSalesTypeForConfirmedQuantity = (
+        quantity: number,
+        currentSalesType: Product['salesType']
+    ): Product['salesType'] => {
+        if (quantity >= 5 && (!currentSalesType || currentSalesType === 'Both')) {
+            return 'Wholesale';
+        }
+
+        return currentSalesType || 'Both';
+    };
+
     const autoFillVariantIds = (index: number) => {
         const productId = product?.id || generateProductId();
-        const sku = formData.variants[index].sku || generateSku();
-        const barcode = formData.variants[index].barcode || generateBarcode();
-        
-        handleVariantChange(index, 'productId', productId);
-        handleVariantChange(index, 'sku', sku);
-        handleVariantChange(index, 'barcode', barcode);
+        setFormData((prev) => {
+            const newVariants = [...prev.variants];
+            const targetVariant = newVariants[index];
+            if (!targetVariant) {
+                return prev;
+            }
+
+            const nextVariant = syncVariantDeviceRecords({
+                ...targetVariant,
+                productId,
+                sku: targetVariant.sku || generateSku(),
+                barcode: targetVariant.barcode || generateBarcode()
+            });
+            newVariants[index] = nextVariant;
+
+            return {
+                ...prev,
+                variants: newVariants,
+                salesType: getSalesTypeForConfirmedQuantity(
+                    Number(nextVariant.quantity) || 0,
+                    prev.salesType
+                )
+            };
+        });
     };
-    
-    const autoFillAllVariants = () => {
-        const productId = product?.id || generateProductId();
-        const sku = generateSku();
-        const barcode = generateBarcode();
-        
-        const newVariants = formData.variants.map((variant) => ({
-            ...variant,
-            productId: productId,
-            sku: variant.sku || sku,
-            barcode: variant.barcode || barcode
-        }));
-        
-        setFormData(prev => ({ ...prev, variants: newVariants }));
+
+    const generateDeviceRecordsForVariant = (index: number) => {
+        let selectedItemId = '';
+        const variantSelectionKey = formData.variants[index]?.id || `variant-${index}`;
+
+        setFormData((prev) => {
+            const variant = prev.variants[index];
+            if (!variant) {
+                return prev;
+            }
+
+            const nextVariant = syncVariantDeviceRecords({
+                ...variant,
+                productId: variant.productId || product?.id || generateProductId(),
+                sku: variant.sku || generateSku(),
+                barcode: variant.barcode || generateBarcode(),
+                trackSerials: true
+            });
+
+            selectedItemId = nextVariant.individualItems?.[0]?.id || '';
+            const newVariants = [...prev.variants];
+            newVariants[index] = nextVariant;
+            return { ...prev, variants: newVariants };
+        });
+
+        if (selectedItemId) {
+            setSelectedDeviceIdsByVariant((prev) => ({
+                ...prev,
+                [variantSelectionKey]: selectedItemId
+            }));
+        }
     };
 
     const addVariant = () => {
@@ -288,6 +657,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 id: generateUniqueId('v'),
                 productId: product?.id || generateProductId(),
                 name: '',
+                productStatus: normalizeVariantProductStatus(prev.productStatus || defaultNewProductStatus),
                 costPrice: 0,
                 salePrice: 0,
                 wholesalePrice: 0,
@@ -450,8 +820,25 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const preparedVariants = (formData.variants || []).map((v) => {
             const safeQty = Math.max(0, Math.trunc(Number.isFinite(Number(v.quantity)) ? Number(v.quantity) : 0));
             const safePrice = Number.isFinite(Number(v.salePrice)) ? Number(v.salePrice) : 0;
+            const preparedItems = (v.individualItems || []).map((item) =>
+                hydrateIndividualItem(
+                    {
+                        ...item,
+                        productStatus: normalizeItemProductStatus(item.productStatus || v.productStatus || formData.productStatus)
+                    },
+                    v
+                )
+            );
             return {
                 ...v,
+                individualItems: preparedItems.length > 0 ? preparedItems : v.individualItems,
+                productStatus: deriveVariantProductStatusFromItems(
+                    {
+                        ...v,
+                        individualItems: preparedItems.length > 0 ? preparedItems : v.individualItems
+                    },
+                    formData.productStatus
+                ),
                 quantity: safeQty,
                 qty: safeQty,
                 salePrice: safePrice,
@@ -459,7 +846,11 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             };
         });
 
-        const saveData = { ...formData, variants: preparedVariants };
+        const saveData = {
+            ...formData,
+            productStatus: deriveProductStatusFromVariants(preparedVariants, formData.productStatus),
+            variants: preparedVariants
+        };
         
         // Prepare marketing content
         const marketingContent = {
@@ -475,7 +866,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const currentDate = new Date();
         
         try {
-            if (product) {
+            if (isEditingExistingProduct && product) {
                 // Compare simple fields and create history entries
                 Object.keys(formData).forEach(key => {
                     // Skip complex objects and arrays for now
@@ -586,9 +977,198 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         { id: 'history', label: 'History' }
     ];
 
+    const clampedWorkspaceVariantIndex = Math.min(
+        Math.max(selectedWorkspaceVariantIndex, 0),
+        Math.max(formData.variants.length - 1, 0)
+    );
+    const workspaceVariant = formData.variants[clampedWorkspaceVariantIndex];
+    const workspaceItem = workspaceVariant ? getSelectedIndividualItem(workspaceVariant, clampedWorkspaceVariantIndex) : null;
+    const workspaceVariantEntries = hasIndividualDeviceRecords && workspaceVariant
+        ? [{ variant: workspaceVariant, index: clampedWorkspaceVariantIndex }]
+        : formData.variants.map((variant, index) => ({ variant, index }));
+    const workspaceStatusCounts = formData.variants.flatMap((variant) => variant.individualItems || []).reduce(
+        (acc, item) => {
+            const status = item.productStatus || 'Unassigned';
+            acc[status] = (acc[status] || 0) + 1;
+            return acc;
+        },
+        {} as Record<string, number>
+    );
+    const getDeviceQcSummary = (item?: ProductIndividualItem | null) => {
+        if (!item) return { passed: 0, failed: 0, pending: 0 };
+        return QC_FIELDS.reduce((acc, { key }) => {
+            const value = (item as any)[key] || 'pending';
+            if (value === 'pass') acc.passed += 1;
+            else if (value === 'fail') acc.failed += 1;
+            else acc.pending += 1;
+            return acc;
+        }, { passed: 0, failed: 0, pending: 0 });
+    };
+    const getDevicePhotoCount = (item?: ProductIndividualItem | null) =>
+        ['bodyAPhoto', 'bodyBPhoto', 'bodyCPhoto', 'bodyDPhoto'].reduce((count, field) => {
+            return count + ((item as any)?.[field] ? 1 : 0);
+        }, 0);
+    const getDeviceConditionLabel = (item?: ProductIndividualItem | null) => item?.condition || formData.condition || 'Unknown';
+    const getDeviceBatteryConditionLabel = (item?: ProductIndividualItem | null) => item?.batteryCondition || formData.batteryCondition || 'N/A';
+    const getDeviceBatteryHealthLabel = (item?: ProductIndividualItem | null) =>
+        typeof item?.batteryHealth === 'number' ? `${item.batteryHealth}%` : 'N/A';
+    const deviceHasSerial = (item?: ProductIndividualItem | null) => !!item?.serialNumber?.trim();
+    const deviceHasRfid = (item?: ProductIndividualItem | null) => !!item?.rfidTag?.trim();
+    const deviceHasLocation = (item?: ProductIndividualItem | null) => !!item?.location?.trim();
+    const deviceMatchesAttentionFlag = (item: ProductIndividualItem, flag: DeviceNavigatorAttentionFlag) => {
+        const qc = getDeviceQcSummary(item);
+        const photoCount = getDevicePhotoCount(item);
+
+        switch (flag) {
+            case 'ready':
+                return item.productStatus === 'Ready';
+            case 'service':
+                return item.productStatus === 'Service';
+            case 'qc-fail':
+                return qc.failed > 0;
+            case 'qc-pending':
+                return qc.pending > 0;
+            case 'missing-serial':
+                return !deviceHasSerial(item);
+            case 'missing-rfid':
+                return !deviceHasRfid(item);
+            case 'missing-location':
+                return !deviceHasLocation(item);
+            case 'missing-photos':
+                return photoCount < 4;
+            default:
+                return true;
+        }
+    };
+    const getDeviceCardTone = (item?: ProductIndividualItem | null) => {
+        const qc = getDeviceQcSummary(item);
+        if ((item?.productStatus || '') === 'Service' || qc.failed > 0) {
+            return 'border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-900/20';
+        }
+        if ((item?.productStatus || '') === 'Ready' && qc.pending === 0) {
+            return 'border-green-300 bg-green-50 dark:border-green-800 dark:bg-green-900/20';
+        }
+        return 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/70';
+    };
+    const workspaceDeviceConditionOptions = useMemo(() => {
+        const values = new Set<string>();
+        (workspaceVariant?.individualItems || []).forEach((item) => {
+            const condition = getDeviceConditionLabel(item);
+            if (condition && condition !== 'Unknown') {
+                values.add(condition);
+            }
+        });
+        if (formData.condition) {
+            values.add(formData.condition);
+        }
+        return Array.from(values);
+    }, [formData.condition, workspaceVariant]);
+    const filteredWorkspaceItems = useMemo(() => {
+        const items = workspaceVariant?.individualItems || [];
+        const searchValue = deviceNavigatorFilters.search.trim().toLowerCase();
+
+        return items.filter((item) => {
+            const qc = getDeviceQcSummary(item);
+            const photoCount = getDevicePhotoCount(item);
+            const itemStatus = item.productStatus || 'unassigned';
+            const condition = getDeviceConditionLabel(item);
+            const searchable = [
+                item.id,
+                item.serialNumber,
+                item.barcode,
+                item.rfidTag,
+                item.batchNumber,
+                item.location
+            ]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase();
+
+            if (searchValue && !searchable.includes(searchValue)) return false;
+            if (deviceNavigatorFilters.status !== 'all') {
+                if (deviceNavigatorFilters.status === 'unassigned') {
+                    if (itemStatus === 'Ready' || itemStatus === 'Service') return false;
+                } else if (itemStatus !== deviceNavigatorFilters.status) {
+                    return false;
+                }
+            }
+
+            if (deviceNavigatorFilters.qc === 'all-pass' && (qc.failed > 0 || qc.pending > 0)) return false;
+            if (deviceNavigatorFilters.qc === 'has-fail' && qc.failed === 0) return false;
+            if (deviceNavigatorFilters.qc === 'pending' && qc.pending === 0) return false;
+
+            if (deviceNavigatorFilters.photos === 'none' && photoCount !== 0) return false;
+            if (deviceNavigatorFilters.photos === 'partial' && (photoCount === 0 || photoCount === 4)) return false;
+            if (deviceNavigatorFilters.photos === 'complete' && photoCount !== 4) return false;
+
+            if (deviceNavigatorFilters.condition !== 'all' && condition !== deviceNavigatorFilters.condition) return false;
+
+            if (deviceNavigatorFilters.identity === 'complete' && (!deviceHasSerial(item) || !deviceHasRfid(item) || !deviceHasLocation(item))) return false;
+            if (deviceNavigatorFilters.identity === 'missing-serial' && deviceHasSerial(item)) return false;
+            if (deviceNavigatorFilters.identity === 'missing-rfid' && deviceHasRfid(item)) return false;
+            if (deviceNavigatorFilters.identity === 'missing-location' && deviceHasLocation(item)) return false;
+
+            if (deviceNavigatorFilters.flags.length > 0) {
+                return deviceNavigatorFilters.flags.every((flag) => deviceMatchesAttentionFlag(item, flag));
+            }
+
+            return true;
+        });
+    }, [deviceNavigatorFilters, workspaceVariant, formData.condition]);
+    const filteredWorkspaceItemIds = useMemo(
+        () => new Set(filteredWorkspaceItems.map((item) => item.id)),
+        [filteredWorkspaceItems]
+    );
+    const deviceNavigatorQuickFlagOptions = useMemo(() => {
+        const items = workspaceVariant?.individualItems || [];
+        const countFor = (flag: DeviceNavigatorAttentionFlag) =>
+            items.filter((item) => deviceMatchesAttentionFlag(item, flag)).length;
+
+        return [
+            { value: 'ready', label: 'Ready', count: countFor('ready') },
+            { value: 'service', label: 'Service', count: countFor('service') },
+            { value: 'qc-fail', label: 'QC Fail', count: countFor('qc-fail') },
+            { value: 'qc-pending', label: 'QC Pending', count: countFor('qc-pending') },
+            { value: 'missing-serial', label: 'No Serial', count: countFor('missing-serial') },
+            { value: 'missing-rfid', label: 'No RFID', count: countFor('missing-rfid') },
+            { value: 'missing-location', label: 'No Location', count: countFor('missing-location') },
+            { value: 'missing-photos', label: 'Missing Photos', count: countFor('missing-photos') }
+        ];
+    }, [workspaceVariant]);
+    const activeDeviceNavigatorFilterCount = [
+        deviceNavigatorFilters.search.trim() ? 1 : 0,
+        deviceNavigatorFilters.status !== 'all' ? 1 : 0,
+        deviceNavigatorFilters.qc !== 'all' ? 1 : 0,
+        deviceNavigatorFilters.photos !== 'all' ? 1 : 0,
+        deviceNavigatorFilters.condition !== 'all' ? 1 : 0,
+        deviceNavigatorFilters.identity !== 'all' ? 1 : 0,
+        deviceNavigatorFilters.flags.length
+    ].reduce((total, count) => total + count, 0);
+    const clearDeviceNavigatorFilters = () => {
+        setDeviceNavigatorFilters({
+            search: '',
+            status: 'all',
+            qc: 'all',
+            photos: 'all',
+            condition: 'all',
+            identity: 'all',
+            flags: []
+        });
+    };
+
+    useEffect(() => {
+        if (!workspaceVariant?.individualItems?.length || filteredWorkspaceItems.length === 0) return;
+
+        const selectedItemId = workspaceItem?.id;
+        const firstVisibleItem = filteredWorkspaceItems[0];
+        if (!selectedItemId || !filteredWorkspaceItemIds.has(selectedItemId)) {
+            setSelectedIndividualItem(workspaceVariant, clampedWorkspaceVariantIndex, firstVisibleItem.id);
+        }
+    }, [workspaceItem?.id, workspaceVariant, clampedWorkspaceVariantIndex, filteredWorkspaceItemIds, filteredWorkspaceItems]);
+
     return (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex justify-center items-center p-4 h-full">
-            <div className="bg-white dark:bg-slate-900 w-full max-w-5xl h-[90vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex justify-center items-center p-3 lg:p-4 h-full">
+            <div className="bg-white dark:bg-slate-900 w-full max-w-[96vw] xl:max-w-[1800px] h-[95vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
                 
                 {/* Notification */}
                 {showNotification && (
@@ -601,9 +1181,9 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center bg-slate-50 dark:bg-slate-900/50">
                     <div>
                         <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                            {readOnly ? 'Product Details' : (product ? 'Edit Product' : 'New Product')}
+                            {readOnly ? 'Product Details' : (isEditingExistingProduct ? 'Edit Product' : 'New Product')}
                         </h2>
-                        <p className="text-sm text-slate-500">{product ? `ID: ${product.id}` : 'Create a new inventory item'}</p>
+                        <p className="text-sm text-slate-500">{isEditingExistingProduct ? `ID: ${product?.id}` : 'Create a new inventory item'}</p>
                     </div>
                     <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-3xl leading-none">&times;</button>
                 </div>
@@ -620,10 +1200,83 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
 
                 {/* Body */}
                 <div className="flex-1 overflow-y-auto p-6 bg-slate-50 dark:bg-slate-900/30">
+                    {hasIndividualDeviceRecords && ['specs', 'stock', 'images'].includes(activeTab) && workspaceVariant && (
+                        <div className="w-full mb-6 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 shadow-sm">
+                            <div className="flex flex-col lg:flex-row lg:items-end gap-4">
+                                <div className="flex-1">
+                                    <div className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-2">Device Workspace</div>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <div>
+                                            <label className="block text-sm font-medium mb-1">Variant</label>
+                                            <select
+                                                value={clampedWorkspaceVariantIndex}
+                                                onChange={(e) => setSelectedWorkspaceVariantIndex(Number(e.target.value))}
+                                                className="input-field w-full"
+                                                disabled={readOnly}
+                                            >
+                                                {formData.variants.map((variant, index) => (
+                                                    <option key={variant.id || index} value={index}>
+                                                        {variant.name || `Variant ${index + 1}`} ({(variant.individualItems || []).length || variant.quantity || 0} units)
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="block text-sm font-medium mb-1">Device</label>
+                                            {workspaceItem ? (
+                                                <select
+                                                    value={workspaceItem.id}
+                                                    onChange={(e) => setSelectedIndividualItem(workspaceVariant, clampedWorkspaceVariantIndex, e.target.value)}
+                                                    className="input-field w-full"
+                                                    disabled={readOnly}
+                                                >
+                                                    {(workspaceVariant.individualItems || []).map((item) => (
+                                                        <option key={item.id} value={item.id}>
+                                                            {item.id}{item.serialNumber ? ` | ${item.serialNumber}` : ''}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            ) : (
+                                                <div className="input-field w-full bg-slate-50 dark:bg-slate-900/40 text-slate-500 dark:text-slate-400">
+                                                    This variant is still using variant-level editing.
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="grid grid-cols-2 md:grid-cols-6 gap-2 min-w-0">
+                                    <div className="rounded-xl bg-slate-50 dark:bg-slate-900/40 px-3 py-2">
+                                        <div className="text-[11px] font-bold uppercase text-slate-500">Status</div>
+                                        <div className="text-sm font-semibold text-slate-900 dark:text-white">{workspaceItem?.productStatus || workspaceVariant.productStatus || 'Unassigned'}</div>
+                                    </div>
+                                    <div className="rounded-xl bg-slate-50 dark:bg-slate-900/40 px-3 py-2">
+                                        <div className="text-[11px] font-bold uppercase text-slate-500">Condition</div>
+                                        <div className="text-sm font-semibold text-slate-900 dark:text-white">{workspaceItem?.condition || formData.condition || 'N/A'}</div>
+                                    </div>
+                                    <div className="rounded-xl bg-slate-50 dark:bg-slate-900/40 px-3 py-2">
+                                        <div className="text-[11px] font-bold uppercase text-slate-500">Serial</div>
+                                        <div className="text-sm font-semibold text-slate-900 dark:text-white">{workspaceItem?.serialNumber || 'N/A'}</div>
+                                    </div>
+                                    <div className="rounded-xl bg-slate-50 dark:bg-slate-900/40 px-3 py-2">
+                                        <div className="text-[11px] font-bold uppercase text-slate-500">Location</div>
+                                        <div className="text-sm font-semibold text-slate-900 dark:text-white">{workspaceItem?.location || 'N/A'}</div>
+                                    </div>
+                                    <div className="rounded-xl bg-slate-50 dark:bg-slate-900/40 px-3 py-2">
+                                        <div className="text-[11px] font-bold uppercase text-slate-500">Battery</div>
+                                        <div className="text-sm font-semibold text-slate-900 dark:text-white">{getDeviceBatteryConditionLabel(workspaceItem)}</div>
+                                    </div>
+                                    <div className="rounded-xl bg-slate-50 dark:bg-slate-900/40 px-3 py-2">
+                                        <div className="text-[11px] font-bold uppercase text-slate-500">Health</div>
+                                        <div className="text-sm font-semibold text-slate-900 dark:text-white">{getDeviceBatteryHealthLabel(workspaceItem)}</div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
                     
                     {/* General Tab */}
                     {activeTab === 'general' && (
-                        <div className="space-y-6 max-w-3xl mx-auto">
+                        <div className="space-y-6 max-w-6xl mx-auto">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                 <div className="md:col-span-2">
                                     <label className="block text-sm font-medium mb-1">Product Name</label>
@@ -970,62 +1623,41 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                 {/* Condition */}
                                 <div>
                                     <label className="block text-sm font-medium mb-1">Condition</label>
-                                    <select 
-                                        name="condition" 
-                                        value={formData.condition || 'New'} 
-                                        onChange={handleChange} 
-                                        className="custom-select w-full" 
-                                        disabled={readOnly}
-                                    >
-                                        <option value="New">New</option>
-                                        <option value="Used">Used</option>
-                                    </select>
+                                    {hasIndividualDeviceRecords ? (
+                                        <div className="custom-select w-full flex items-center text-slate-500 dark:text-slate-400">
+                                            Managed per unique device in the `Specs` tab.
+                                        </div>
+                                    ) : (
+                                        <select 
+                                            name="condition" 
+                                            value={formData.condition || defaultNewCondition} 
+                                            onChange={handleChange} 
+                                            className="custom-select w-full" 
+                                            disabled={readOnly}
+                                        >
+                                            <option value="New">New</option>
+                                            <option value="Used">Used</option>
+                                        </select>
+                                    )}
                                 </div>
                                 
-                                {/* Product Status */}
-                                <div>
-                                    <label className="block text-sm font-medium mb-1">Product Status</label>
-                                    <select 
-                                        name="productStatus" 
-                                        value={formData.productStatus || ''} 
-                                        onChange={handleChange} 
-                                        className="custom-select w-full" 
-                                        disabled={readOnly}
-                                    >
-                                        <option value="">Select Status</option>
-                                        <option value="Service">Service</option>
-                                        <option value="Ready">Ready</option>
-                                    </select>
-                                </div>                            </div>
+                                {hasIndividualDeviceRecords && (
+                                    <div className="md:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-sm text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/30 dark:text-indigo-100">
+                                        Product status is managed per Device ID in the <span className="font-semibold">Stock</span> tab now.
+                                    </div>
+                                )}
+                            </div>
                         </div>
                     )}
 
                     {/* Specs Tab */}
                     {activeTab === 'specs' && (
-                        <div className="max-w-3xl mx-auto space-y-6">
-                            {/* Hardware Condition & Upgrade Options Section */}
+                        <div className="max-w-6xl mx-auto space-y-6">
+                            {/* Upgrade Options Section */}
                             <div className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700">
-                                <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-700 pb-2">Hardware Condition & Upgrade Options</h3>
+                                <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-700 pb-2">Upgrade Options</h3>
                                 
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="block text-sm font-medium mb-1">Battery Condition</label>
-                                        <select 
-                                            name="batteryCondition"
-                                            value={formData.batteryCondition || ''}
-                                            onChange={(e) => setFormData(prev => ({ ...prev, batteryCondition: e.target.value || undefined }))}
-                                            className="input-field w-full"
-                                            disabled={readOnly}
-                                        >
-                                            <option value="">Select Battery Condition</option>
-                                            <option value="Excellent">Excellent</option>
-                                            <option value="Good">Good</option>
-                                            <option value="Fair">Fair</option>
-                                            <option value="Poor">Poor</option>
-                                            <option value="Not Applicable">Not Applicable</option>
-                                        </select>
-                                    </div>
-                                    
                                     <div className="flex items-end">
                                         <div className="flex-1">
                                             <label className="block text-sm font-medium mb-1">Upgrade Capabilities</label>
@@ -1057,38 +1689,147 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                 </div>
                             </div>
                             
-                            {/* Structured Device/QC Fields (per variant) */}
+                            {/* Structured Device/QC Fields */}
                             <div className="bg-white dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700">
                                 <h3 className="text-lg font-bold mb-4 text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-700 pb-2">
-                                    Device Details (Per Variant)
+                                    <span className="flex flex-wrap items-center gap-2">
+                                        <span>Device Details</span>
+                                        {hasIndividualDeviceRecords && <ScopeBadge>Per Device ID</ScopeBadge>}
+                                    </span>
                                 </h3>
+                                {hasIndividualDeviceRecords && (
+                                    <div className="mb-4 space-y-3">
+                                        <p className="text-sm text-slate-500 dark:text-slate-400">
+                                            Showing the currently selected device workspace only, to avoid duplicate editing surfaces.
+                                        </p>
+                                        <ScopeBanner
+                                            title={workspaceItem ? `Editing Device ID ${workspaceItem.id}` : 'Editing the selected device workspace'}
+                                            description={workspaceItem
+                                                ? 'Fields inside this device panel save directly to the selected Device ID. Switch the Device Workspace picker above if you need to update another unit.'
+                                                : 'Once a unique device is selected, the fields in this panel save to that Device ID instead of the whole variant.'}
+                                        />
+                                    </div>
+                                )}
 
                                 <div className="space-y-6">
-                                    {formData.variants.map((variant, index) => (
+                                    {workspaceVariantEntries.map(({ variant, index }) => {
+                                        const selectedItem = getSelectedIndividualItem(variant, index);
+                                        const deviceIdentity = selectedItem?.serialNumber || selectedItem?.barcode || 'No serial yet';
+
+                                        return (
                                         <div key={index} className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-lg border border-slate-200 dark:border-slate-700">
                                             <div className="font-medium text-slate-800 dark:text-slate-200 mb-3">
                                                 {variant.name || `Variant ${index + 1}`}
                                             </div>
 
+                                            {selectedItem && (
+                                                <div className="mb-4 rounded-2xl border border-indigo-200 bg-white/80 p-4 shadow-sm dark:border-indigo-800 dark:bg-slate-900/40">
+                                                    <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+                                                        <div className="flex-1">
+                                                            <div className="mb-2 flex flex-wrap items-center gap-2">
+                                                                <ScopeBadge>Per Device ID</ScopeBadge>
+                                                                <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                                                                    Changes below save to {selectedItem.id}
+                                                                </div>
+                                                            </div>
+                                                            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                                                                <div className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800/80">
+                                                                    <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Device ID</div>
+                                                                    <div className="text-sm font-semibold text-slate-900 dark:text-white">{selectedItem.id}</div>
+                                                                </div>
+                                                                <div className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800/80">
+                                                                    <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Identity</div>
+                                                                    <div className="text-sm font-semibold text-slate-900 dark:text-white">{deviceIdentity}</div>
+                                                                </div>
+                                                                <div className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800/80">
+                                                                    <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Status</div>
+                                                                    <div className="text-sm font-semibold text-slate-900 dark:text-white">{selectedItem.productStatus || variant.productStatus || 'Unassigned'}</div>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        <div className="w-full lg:max-w-sm">
+                                                            <label className="mb-1 block text-sm font-medium">Unique Device ID</label>
+                                                            <select
+                                                                value={selectedItem.id}
+                                                                onChange={(e) => setSelectedIndividualItem(variant, index, e.target.value)}
+                                                                className="input-field w-full"
+                                                                disabled={readOnly}
+                                                            >
+                                                                {(variant.individualItems || []).map((item) => (
+                                                                    <option key={item.id} value={item.id}>{item.id}</option>
+                                                                ))}
+                                                            </select>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            )}
+
                                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                                {!!variant.trackSerials && (
+                                                {selectedItem && (
                                                     <div>
-                                                        <label className="block text-sm font-medium mb-1">Serial Number</label>
+                                                        <label className="block text-sm font-medium mb-1">Barcode</label>
                                                         <input
                                                             type="text"
-                                                            value={variant.serialNumber || ''}
-                                                            onChange={(e) => handleVariantChange(index, 'serialNumber', e.target.value)}
+                                                            value={selectedItem.barcode || ''}
+                                                            onChange={(e) => handleIndividualItemChange(index, selectedItem.id, 'barcode', e.target.value)}
                                                             className="input-field w-full"
                                                             disabled={readOnly}
                                                         />
                                                     </div>
                                                 )}
+                                                {!!variant.trackSerials && (
+                                                    <div>
+                                                        <label className="block text-sm font-medium mb-1">Serial Number</label>
+                                                        <input
+                                                            type="text"
+                                                            value={selectedItem ? (selectedItem.serialNumber || '') : (variant.serialNumber || '')}
+                                                            onChange={(e) => selectedItem
+                                                                ? handleIndividualItemChange(index, selectedItem.id, 'serialNumber', e.target.value)
+                                                                : handleVariantChange(index, 'serialNumber', e.target.value)}
+                                                            className="input-field w-full"
+                                                            disabled={readOnly}
+                                                        />
+                                                    </div>
+                                                )}
+                                                {selectedItem && (
+                                                    <div>
+                                                        <label className="block text-sm font-medium mb-1">Condition</label>
+                                                        <select
+                                                            value={selectedItem.condition || formData.condition || defaultNewCondition}
+                                                            onChange={(e) => handleIndividualItemChange(index, selectedItem.id, 'condition', e.target.value)}
+                                                            className="input-field w-full"
+                                                            disabled={readOnly}
+                                                        >
+                                                            <option value="New">New</option>
+                                                            <option value="Used">Used</option>
+                                                        </select>
+                                                    </div>
+                                                )}
+                                                <div>
+                                                    <label className="block text-sm font-medium mb-1">Battery Condition (%)</label>
+                                                    <input
+                                                        type="text"
+                                                        inputMode="numeric"
+                                                        value={selectedItem ? (selectedItem.batteryCondition || '') : (formData.batteryCondition || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'batteryCondition', e.target.value || undefined)
+                                                            : setFormData(prev => ({ ...prev, batteryCondition: e.target.value || undefined }))}
+                                                        onBlur={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'batteryCondition', normalizeBatteryConditionInput(e.target.value))
+                                                            : setFormData(prev => ({ ...prev, batteryCondition: normalizeBatteryConditionInput(e.target.value) }))}
+                                                        className="input-field w-full"
+                                                        disabled={readOnly}
+                                                        placeholder="e.g. 85%"
+                                                    />
+                                                </div>
                                                 <div>
                                                     <label className="block text-sm font-medium mb-1">Processor</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.processor || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'processor', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.processor || '') : (variant.processor || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'processor', e.target.value)
+                                                            : handleVariantChange(index, 'processor', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1097,8 +1838,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">Cores</label>
                                                     <input
                                                         type="number"
-                                                        value={variant.cores ?? ''}
-                                                        onChange={(e) => handleVariantChange(index, 'cores', e.target.value === '' ? undefined : Number(e.target.value))}
+                                                        value={selectedItem?.cores ?? variant.cores ?? ''}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'cores', e.target.value === '' ? undefined : Number(e.target.value))
+                                                            : handleVariantChange(index, 'cores', e.target.value === '' ? undefined : Number(e.target.value))}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                         min={0}
@@ -1108,8 +1851,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">GPU</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.graphicsGpu || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'graphicsGpu', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.graphicsGpu || '') : (variant.graphicsGpu || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'graphicsGpu', e.target.value)
+                                                            : handleVariantChange(index, 'graphicsGpu', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1119,8 +1864,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">RAM S1</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.ramSlot1 || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'ramSlot1', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.ramSlot1 || '') : (variant.ramSlot1 || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'ramSlot1', e.target.value)
+                                                            : handleVariantChange(index, 'ramSlot1', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1129,8 +1876,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">RAM S2</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.ramSlot2 || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'ramSlot2', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.ramSlot2 || '') : (variant.ramSlot2 || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'ramSlot2', e.target.value)
+                                                            : handleVariantChange(index, 'ramSlot2', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1139,8 +1888,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">RAM S3</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.ramSlot3 || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'ramSlot3', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.ramSlot3 || '') : (variant.ramSlot3 || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'ramSlot3', e.target.value)
+                                                            : handleVariantChange(index, 'ramSlot3', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1149,8 +1900,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">RAM S4</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.ramSlot4 || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'ramSlot4', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.ramSlot4 || '') : (variant.ramSlot4 || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'ramSlot4', e.target.value)
+                                                            : handleVariantChange(index, 'ramSlot4', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1160,8 +1913,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">Storage</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.storage || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'storage', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.storage || '') : (variant.storage || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'storage', e.target.value)
+                                                            : handleVariantChange(index, 'storage', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1169,8 +1924,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                 <div>
                                                     <label className="block text-sm font-medium mb-1">Upgrade</label>
                                                     <select
-                                                        value={variant.storageUpgrade ? 'Yes' : 'No'}
-                                                        onChange={(e) => handleVariantChange(index, 'storageUpgrade', e.target.value === 'Yes')}
+                                                        value={(selectedItem?.storageUpgrade ?? variant.storageUpgrade) ? 'Yes' : 'No'}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'storageUpgrade', e.target.value === 'Yes')
+                                                            : handleVariantChange(index, 'storageUpgrade', e.target.value === 'Yes')}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     >
@@ -1183,8 +1940,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">Resolution</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.resolution || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'resolution', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.resolution || '') : (variant.resolution || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'resolution', e.target.value)
+                                                            : handleVariantChange(index, 'resolution', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1193,8 +1952,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">OS</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.os || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'os', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.os || '') : (variant.os || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'os', e.target.value)
+                                                            : handleVariantChange(index, 'os', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1204,8 +1965,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">WiFi</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.wifiStandard || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'wifiStandard', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.wifiStandard || '') : (variant.wifiStandard || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'wifiStandard', e.target.value)
+                                                            : handleVariantChange(index, 'wifiStandard', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1214,8 +1977,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">Ports</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.portType || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'portType', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.portType || '') : (variant.portType || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'portType', e.target.value)
+                                                            : handleVariantChange(index, 'portType', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1224,21 +1989,65 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">SIM</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.simNetwork || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'simNetwork', e.target.value)}
+                                                        value={selectedItem ? (selectedItem.simNetwork || '') : (variant.simNetwork || '')}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'simNetwork', e.target.value)
+                                                            : handleVariantChange(index, 'simNetwork', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
                                                 </div>
+                                                {selectedItem && (
+                                                    <div>
+                                                        <label className="block text-sm font-medium mb-1">RFID Tag</label>
+                                                        <input
+                                                            type="text"
+                                                            value={selectedItem.rfidTag || ''}
+                                                            onChange={(e) => handleIndividualItemChange(index, selectedItem.id, 'rfidTag', e.target.value)}
+                                                            className="input-field w-full"
+                                                            disabled={readOnly}
+                                                        />
+                                                    </div>
+                                                )}
+                                                {selectedItem && (
+                                                    <div>
+                                                        <label className="block text-sm font-medium mb-1">Location</label>
+                                                        <input
+                                                            type="text"
+                                                            value={selectedItem.location || ''}
+                                                            onChange={(e) => handleIndividualItemChange(index, selectedItem.id, 'location', e.target.value)}
+                                                            className="input-field w-full"
+                                                            disabled={readOnly}
+                                                            placeholder="Aisle, shelf, rack, etc."
+                                                        />
+                                                    </div>
+                                                )}
+                                                {selectedItem && (
+                                                    <div>
+                                                        <label className="block text-sm font-medium mb-1">Warranty</label>
+                                                        <input
+                                                            type="text"
+                                                            value={selectedItem.warranty || ''}
+                                                            onChange={(e) => handleIndividualItemChange(index, selectedItem.id, 'warranty', e.target.value)}
+                                                            className="input-field w-full"
+                                                            disabled={readOnly}
+                                                        />
+                                                    </div>
+                                                )}
 
                                                 <div className="md:col-span-2">
-                                                    <label className="block text-sm font-medium mb-1">Features</label>
+                                                    <div className="mb-1 flex flex-wrap items-center gap-2">
+                                                        <label className="block text-sm font-medium">Features</label>
+                                                        {selectedItem && <ScopeBadge>Per Device ID</ScopeBadge>}
+                                                    </div>
                                                     <div className="flex flex-wrap gap-4">
                                                         <label className="flex items-center gap-2">
                                                             <input
                                                                 type="checkbox"
-                                                                checked={!!variant.touchscreen}
-                                                                onChange={(e) => handleVariantChange(index, 'touchscreen', e.target.checked)}
+                                                                checked={!!(selectedItem?.touchscreen ?? variant.touchscreen)}
+                                                                onChange={(e) => selectedItem
+                                                                    ? handleIndividualItemChange(index, selectedItem.id, 'touchscreen', e.target.checked)
+                                                                    : handleVariantChange(index, 'touchscreen', e.target.checked)}
                                                                 disabled={readOnly}
                                                             />
                                                             <span className="text-sm">Touch</span>
@@ -1246,8 +2055,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                         <label className="flex items-center gap-2">
                                                             <input
                                                                 type="checkbox"
-                                                                checked={!!variant.webcam}
-                                                                onChange={(e) => handleVariantChange(index, 'webcam', e.target.checked)}
+                                                                checked={!!(selectedItem?.webcam ?? variant.webcam)}
+                                                                onChange={(e) => selectedItem
+                                                                    ? handleIndividualItemChange(index, selectedItem.id, 'webcam', e.target.checked)
+                                                                    : handleVariantChange(index, 'webcam', e.target.checked)}
                                                                 disabled={readOnly}
                                                             />
                                                             <span className="text-sm">Webcam</span>
@@ -1255,8 +2066,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                         <label className="flex items-center gap-2">
                                                             <input
                                                                 type="checkbox"
-                                                                checked={!!variant.backlitKb}
-                                                                onChange={(e) => handleVariantChange(index, 'backlitKb', e.target.checked)}
+                                                                checked={!!(selectedItem?.backlitKb ?? variant.backlitKb)}
+                                                                onChange={(e) => selectedItem
+                                                                    ? handleIndividualItemChange(index, selectedItem.id, 'backlitKb', e.target.checked)
+                                                                    : handleVariantChange(index, 'backlitKb', e.target.checked)}
                                                                 disabled={readOnly}
                                                             />
                                                             <span className="text-sm">Backlit</span>
@@ -1264,8 +2077,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                         <label className="flex items-center gap-2">
                                                             <input
                                                                 type="checkbox"
-                                                                checked={!!variant.fingerprint}
-                                                                onChange={(e) => handleVariantChange(index, 'fingerprint', e.target.checked)}
+                                                                checked={!!(selectedItem?.fingerprint ?? variant.fingerprint)}
+                                                                onChange={(e) => selectedItem
+                                                                    ? handleIndividualItemChange(index, selectedItem.id, 'fingerprint', e.target.checked)
+                                                                    : handleVariantChange(index, 'fingerprint', e.target.checked)}
                                                                 disabled={readOnly}
                                                             />
                                                             <span className="text-sm">Fingerprint</span>
@@ -1277,8 +2092,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">Battery Health</label>
                                                     <input
                                                         type="number"
-                                                        value={variant.batteryHealth ?? ''}
-                                                        onChange={(e) => handleVariantChange(index, 'batteryHealth', e.target.value === '' ? undefined : Number(e.target.value))}
+                                                        value={selectedItem?.batteryHealth ?? variant.batteryHealth ?? ''}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'batteryHealth', e.target.value === '' ? undefined : Number(e.target.value))
+                                                            : handleVariantChange(index, 'batteryHealth', e.target.value === '' ? undefined : Number(e.target.value))}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                         min={0}
@@ -1289,8 +2106,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">Cycles</label>
                                                     <input
                                                         type="number"
-                                                        value={variant.batteryCycles ?? ''}
-                                                        onChange={(e) => handleVariantChange(index, 'batteryCycles', e.target.value === '' ? undefined : Number(e.target.value))}
+                                                        value={selectedItem?.batteryCycles ?? variant.batteryCycles ?? ''}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'batteryCycles', e.target.value === '' ? undefined : Number(e.target.value))
+                                                            : handleVariantChange(index, 'batteryCycles', e.target.value === '' ? undefined : Number(e.target.value))}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                         min={0}
@@ -1300,8 +2119,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">Design Cap</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.designCapacity || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'designCapacity', e.target.value)}
+                                                        value={selectedItem?.designCapacity || variant.designCapacity || ''}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'designCapacity', e.target.value)
+                                                            : handleVariantChange(index, 'designCapacity', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
@@ -1310,29 +2131,29 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     <label className="block text-sm font-medium mb-1">Full Cap</label>
                                                     <input
                                                         type="text"
-                                                        value={variant.fullChargeCap || ''}
-                                                        onChange={(e) => handleVariantChange(index, 'fullChargeCap', e.target.value)}
+                                                        value={selectedItem?.fullChargeCap || variant.fullChargeCap || ''}
+                                                        onChange={(e) => selectedItem
+                                                            ? handleIndividualItemChange(index, selectedItem.id, 'fullChargeCap', e.target.value)
+                                                            : handleVariantChange(index, 'fullChargeCap', e.target.value)}
                                                         className="input-field w-full"
                                                         disabled={readOnly}
                                                     />
                                                 </div>
 
                                                 <div className="md:col-span-2">
-                                                    <label className="block text-sm font-medium mb-1">QC Tests</label>
+                                                    <div className="mb-1 flex flex-wrap items-center gap-2">
+                                                        <label className="block text-sm font-medium">QC Tests</label>
+                                                        {selectedItem && <ScopeBadge>Per Device ID</ScopeBadge>}
+                                                    </div>
                                                     <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                                                        {[
-                                                            { key: 'keyboardTest', label: 'KB' },
-                                                            { key: 'displayTest', label: 'Disp' },
-                                                            { key: 'portsTest', label: 'Port' },
-                                                            { key: 'speakerTest', label: 'Spk' },
-                                                            { key: 'micTest', label: 'Mic' },
-                                                            { key: 'cameraTest', label: 'Cam' }
-                                                        ].map(({ key, label }) => (
+                                                        {QC_FIELDS.map(({ key, label }) => (
                                                             <div key={key}>
                                                                 <label className="block text-xs font-bold uppercase text-slate-500 mb-1">{label}</label>
                                                                 <select
-                                                                    value={(variant as any)[key] || 'pending'}
-                                                                    onChange={(e) => handleVariantChange(index, key as any, e.target.value)}
+                                                                    value={(selectedItem ? (selectedItem as any)[key] : (variant as any)[key]) || 'pending'}
+                                                                    onChange={(e) => selectedItem
+                                                                        ? handleIndividualItemChange(index, selectedItem.id, key, e.target.value)
+                                                                        : handleVariantChange(index, key as any, e.target.value)}
                                                                     className="input-field w-full"
                                                                     disabled={readOnly}
                                                                 >
@@ -1344,9 +2165,22 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                         ))}
                                                     </div>
                                                 </div>
+                                                {selectedItem && (
+                                                    <div className="md:col-span-2">
+                                                        <label className="block text-sm font-medium mb-1">Device Notes</label>
+                                                        <textarea
+                                                            value={selectedItem.notes || ''}
+                                                            onChange={(e) => handleIndividualItemChange(index, selectedItem.id, 'notes', e.target.value)}
+                                                            rows={3}
+                                                            className="input-field w-full"
+                                                            disabled={readOnly}
+                                                            placeholder="Notes for this specific unit only"
+                                                        />
+                                                    </div>
+                                                )}
                                             </div>
                                         </div>
-                                    ))}
+                                    )})}
                                 </div>
                             </div>
 
@@ -1420,17 +2254,26 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                             </div>
                                             <div className="text-xs text-slate-500 mt-1">Auto-generated: {generateBarcode()}</div>
                                         </div>
-                                        <div className="flex items-end">
-                                            <label className="flex items-center gap-2">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={!!variant.trackSerials}
-                                                    onChange={(e) => handleVariantChange(index, 'trackSerials', e.target.checked)}
-                                                    className="form-checkbox h-5 w-5 text-indigo-600 rounded focus:ring-indigo-500"
-                                                    disabled={readOnly}
-                                                />
-                                                <span className="text-sm font-medium text-slate-700 dark:text-slate-200">Track Serials / Advanced Fields</span>
-                                            </label>
+                                        <div className="md:col-span-4">
+                                            <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-900/30">
+                                                <label className="flex items-center gap-2">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={!!variant.trackSerials}
+                                                        onChange={(e) => handleVariantChange(index, 'trackSerials', e.target.checked)}
+                                                        className="form-checkbox h-5 w-5 text-indigo-600 rounded focus:ring-indigo-500"
+                                                        disabled={readOnly}
+                                                    />
+                                                    <span className="text-sm font-medium text-slate-700 dark:text-slate-200">Track Serials / Advanced Fields</span>
+                                                </label>
+                                                <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                                                    <div className="text-xs leading-5 text-slate-500 dark:text-slate-400">
+                                                        {variant.trackSerials
+                                                            ? `${variant.individualItems?.length || 0} Device ID records ready for Stock tab`
+                                                            : 'Enable tracking to manage fields per Device ID in Stock, Specs, and Images.'}
+                                                    </div>
+                                                </div>
+                                            </div>
                                         </div>
                                         {!!variant.trackSerials && (
                                             <div>
@@ -1443,7 +2286,23 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                             <input type="text" value={variant.warranty} onChange={e => handleVariantChange(index, 'warranty', e.target.value)} className="input-field w-full px-3 py-2" disabled={readOnly} placeholder="e.g. 1 Year" />
                                         </div>
                                         <div>
-                                            <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Quantity</label>
+                                            <div className="mb-1 flex items-center gap-2">
+                                                <label className="block text-xs font-bold uppercase text-slate-500">Quantity</label>
+                                                {!readOnly && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => autoFillVariantIds(index)}
+                                                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 text-indigo-600 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200 dark:hover:bg-indigo-900/60"
+                                                        disabled={!variant.trackSerials || !variant.quantity}
+                                                        title="Confirm quantity and generate Device IDs"
+                                                        aria-label="Confirm quantity and generate Device IDs"
+                                                    >
+                                                        <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                                                        </svg>
+                                                    </button>
+                                                )}
+                                            </div>
                                             <div className="flex flex-col gap-1">
                                                 <input type="number" value={variant.quantity} onChange={e => handleVariantChange(index, 'quantity', parseFloat(e.target.value))} className="input-field w-full px-3 py-2" disabled={readOnly} min="0" />
                                                 {variant.availableItems && Array.isArray(variant.availableItems) && (
@@ -1554,7 +2413,6 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                             {!readOnly && (
                                 <div className="flex flex-wrap gap-3">
                                     <button onClick={addVariant} className="btn btn-secondary flex-1 border-dashed border-2 py-3">+ Add Variant</button>
-                                    <button onClick={autoFillAllVariants} className="btn btn-primary py-3 px-4">Auto-fill All IDs</button>
                                     <button 
                                         onClick={() => {
                                             // Apply 20% markup to all variants
@@ -1621,23 +2479,139 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                             )}
                             
                             <div className="space-y-6">
-                                {formData.variants.map((variant, index) => {
+                                {hasIndividualDeviceRecords && (
+                                    <div className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-4 text-sm text-slate-500 dark:text-slate-400">
+                                        Stock details below are focused on the selected workspace variant/device. Inventory totals above still reflect all variants.
+                                    </div>
+                                )}
+                                {workspaceVariantEntries.map(({ variant, index }) => {
                                     const showAdvanced = !!variant.trackSerials;
+                                    const hasTrackedItems = !!variant.individualItems?.length;
+                                    const visibleTrackedItems = hasTrackedItems ? filteredWorkspaceItems : [];
                                     return (
                                     <div key={index} className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">
                                         <div className="p-4 border-b border-slate-200 dark:border-slate-700">
                                             <h3 className="font-medium text-slate-800 dark:text-slate-200">{variant.name} ({(variant.availableItems && Array.isArray(variant.availableItems) ? variant.availableItems.length : variant.quantity)} items)</h3>
                                         </div>
+                                        {!!variant.individualItems?.length && (
+                                            <div className="p-4 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/30 space-y-4">
+                                                <CompactFilterBar
+                                                    title="Device Filters"
+                                                    subtitle="Find a device by readiness, QC, identity, or missing details without taking over the whole tab."
+                                                    activeFilterCount={activeDeviceNavigatorFilterCount}
+                                                    onReset={clearDeviceNavigatorFilters}
+                                                    resetLabel="Clear all"
+                                                    collapsible
+                                                    defaultExpanded={false}
+                                                    summary={(
+                                                        <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-900/70 dark:text-slate-300">
+                                                            Showing {visibleTrackedItems.length} of {variant.individualItems.length}
+                                                        </div>
+                                                    )}
+                                                >
+                                                    <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
+                                                        <CompactFilterField label="Search" className="lg:col-span-2">
+                                                            <CompactFilterInput
+                                                                type="text"
+                                                                value={deviceNavigatorFilters.search}
+                                                                onChange={(e) => setDeviceNavigatorFilters((prev) => ({ ...prev, search: e.target.value }))}
+                                                                placeholder="Device ID, serial, barcode, RFID, location..."
+                                                                compact
+                                                            />
+                                                        </CompactFilterField>
+                                                        <CompactFilterField label="Status">
+                                                            <CompactFilterSelect
+                                                                value={deviceNavigatorFilters.status}
+                                                                onChange={(e) => setDeviceNavigatorFilters((prev) => ({ ...prev, status: e.target.value as DeviceNavigatorStatusFilter }))}
+                                                                compact
+                                                            >
+                                                                <option value="all">All Status</option>
+                                                                <option value="Ready">Ready</option>
+                                                                <option value="Service">Service</option>
+                                                                <option value="unassigned">Unassigned</option>
+                                                            </CompactFilterSelect>
+                                                        </CompactFilterField>
+                                                        <CompactFilterField label="QC">
+                                                            <CompactFilterSelect
+                                                                value={deviceNavigatorFilters.qc}
+                                                                onChange={(e) => setDeviceNavigatorFilters((prev) => ({ ...prev, qc: e.target.value as DeviceNavigatorQcFilter }))}
+                                                                compact
+                                                            >
+                                                                <option value="all">All QC</option>
+                                                                <option value="all-pass">All Pass</option>
+                                                                <option value="has-fail">Has Fail</option>
+                                                                <option value="pending">Has Pending</option>
+                                                            </CompactFilterSelect>
+                                                        </CompactFilterField>
+                                                        <CompactFilterField label="Photos">
+                                                            <CompactFilterSelect
+                                                                value={deviceNavigatorFilters.photos}
+                                                                onChange={(e) => setDeviceNavigatorFilters((prev) => ({ ...prev, photos: e.target.value as DeviceNavigatorPhotoFilter }))}
+                                                                compact
+                                                            >
+                                                                <option value="all">All Photos</option>
+                                                                <option value="none">No Photos</option>
+                                                                <option value="partial">Partial</option>
+                                                                <option value="complete">Complete</option>
+                                                            </CompactFilterSelect>
+                                                        </CompactFilterField>
+                                                    </div>
+
+                                                    <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-3">
+                                                        <CompactFilterField label="Condition">
+                                                            <CompactFilterSelect
+                                                                value={deviceNavigatorFilters.condition}
+                                                                onChange={(e) => setDeviceNavigatorFilters((prev) => ({ ...prev, condition: e.target.value }))}
+                                                                compact
+                                                            >
+                                                                <option value="all">All Conditions</option>
+                                                                {workspaceDeviceConditionOptions.map((condition) => (
+                                                                    <option key={condition} value={condition}>{condition}</option>
+                                                                ))}
+                                                            </CompactFilterSelect>
+                                                        </CompactFilterField>
+                                                        <CompactFilterField label="Identity">
+                                                            <CompactFilterSelect
+                                                                value={deviceNavigatorFilters.identity}
+                                                                onChange={(e) => setDeviceNavigatorFilters((prev) => ({ ...prev, identity: e.target.value as DeviceNavigatorIdentityFilter }))}
+                                                                compact
+                                                            >
+                                                                <option value="all">All Identity</option>
+                                                                <option value="complete">Complete Identity</option>
+                                                                <option value="missing-serial">Missing Serial</option>
+                                                                <option value="missing-rfid">Missing RFID</option>
+                                                                <option value="missing-location">Missing Location</option>
+                                                            </CompactFilterSelect>
+                                                        </CompactFilterField>
+                                                        <CompactFilterChipGroup
+                                                            label="Attention Flags"
+                                                            selectedValues={deviceNavigatorFilters.flags}
+                                                            onToggle={(value) => setDeviceNavigatorFilters((prev) => ({
+                                                                ...prev,
+                                                                flags: prev.flags.includes(value as DeviceNavigatorAttentionFlag)
+                                                                    ? prev.flags.filter((flag) => flag !== value)
+                                                                    : [...prev.flags, value as DeviceNavigatorAttentionFlag]
+                                                            }))}
+                                                            options={deviceNavigatorQuickFlagOptions}
+                                                        />
+                                                    </div>
+                                                </CompactFilterBar>
+
+                                                {visibleTrackedItems.length === 0 && (
+                                                    <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 px-4 py-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                                                        No devices match the current filter set.
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
                                         <div className="overflow-x-auto">
                                             <table className="w-full text-left text-sm">
                                                 <thead className="bg-slate-50 dark:bg-slate-800">
                                                     <tr>
                                                         <th className="p-3 text-center">#</th>
+                                                        {hasTrackedItems && <th className="p-3 text-left">Device Record</th>}
                                                         <th className="p-3 text-center">Auto-generated Barcode</th>
                                                         {showAdvanced && <th className="p-3 text-center">Serial Number</th>}
-                                                        {showAdvanced && <th className="p-3 text-center">RFID Tag</th>}
-                                                        {showAdvanced && <th className="p-3 text-center">Batch Number</th>}
-                                                        {showAdvanced && <th className="p-3 text-center">Expiry Date</th>}
                                                         {showAdvanced && <th className="p-3 text-center">Location Notes</th>}
                                                         <th className="p-3 text-center">Print</th>
                                                     </tr>
@@ -1646,7 +2620,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     {(variant.availableItems && Array.isArray(variant.availableItems) ? variant.availableItems.length : variant.quantity) > 100 ? (
                                                         // Show summary view for large quantities to prevent performance issues
                                                         <tr className="hover:bg-slate-50 dark:hover:bg-slate-800">
-                                                            <td colSpan={showAdvanced ? 8 : 3} className="p-4 text-center">
+                                                            <td colSpan={(showAdvanced ? 5 : 3) + (hasTrackedItems ? 1 : 0)} className="p-4 text-center">
                                                                 <div className="text-slate-600 dark:text-slate-300">
                                                                     Large quantity detected ({(variant.availableItems && Array.isArray(variant.availableItems) ? variant.availableItems.length : variant.quantity)} items). Individual tracking skipped for performance.
                                                                     <br />
@@ -1684,7 +2658,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                                             ram: ramMatch ? ramMatch[1].trim() : (formData.canUpgradeRAM ? 'Upgradable' : ''),
                                                                                             storage: storageMatch ? storageMatch[1].trim() : (formData.canUpgradeSSD ? 'Upgradable' : ''),
                                                                                             cpu: cpuMatch ? cpuMatch[1].trim() : '',
-                                                                                            condition: formData.condition || '',
+                                                                                            condition: item.condition || formData.condition || '',
                                                                                             price: variant.salePrice || 0
                                                                                         });
                                                                                         addedCount += 1;
@@ -1745,12 +2719,89 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                         </tr>
                                                     ) : (
                                                         // Render individual items only for small quantities
-                                                        Array.from({ length: (variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity }, (_, i) => {
-                                                            // Generate unique barcode for each item
-                                                            const itemBarcode = `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
+                                                        hasTrackedItems ? visibleTrackedItems.map((currentItem, i) => {
+                                                            const currentIndex = variant.individualItems?.findIndex((item) => item.id === currentItem.id) ?? i;
+                                                            const itemBarcode = currentItem?.barcode || `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
+                                                            const isSelectedRow = currentItem?.id === (getSelectedIndividualItem(variant, index)?.id || '');
                                                             return (
-                                                                <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800">
-                                                                    <td className="p-3 text-center font-medium">{i + 1}</td>
+                                                                <tr key={currentItem.id} className={`${isSelectedRow ? 'bg-indigo-50 dark:bg-indigo-900/20' : 'hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
+                                                                    <td className="p-3 text-center font-medium">{currentIndex + 1}</td>
+                                                                    <td className="p-3 align-top">
+                                                                        <div className="space-y-3">
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => setSelectedIndividualItem(variant, index, currentItem.id)}
+                                                                                className="text-left"
+                                                                            >
+                                                                                <div className="font-semibold text-slate-900 dark:text-white">{currentItem.id}</div>
+                                                                                <div className="text-xs text-slate-500 dark:text-slate-400">{currentItem.serialNumber || currentItem.barcode || 'No serial yet'}</div>
+                                                                            </button>
+                                                                            {!readOnly ? (
+                                                                                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                                                                                    <input
+                                                                                        type="text"
+                                                                                        value={currentItem.barcode || ''}
+                                                                                        onChange={(e) => handleIndividualItemChange(index, currentItem.id, 'barcode', e.target.value)}
+                                                                                        className="input-field w-full px-2 py-1.5 text-sm"
+                                                                                        placeholder="Barcode"
+                                                                                    />
+                                                                                    <select
+                                                                                        value={currentItem.productStatus || ''}
+                                                                                        onChange={(e) => handleIndividualItemChange(index, currentItem.id, 'productStatus', normalizeItemProductStatus(e.target.value as ProductIndividualItem['productStatus'] | ''))}
+                                                                                        className="input-field w-full px-2 py-1.5 text-sm"
+                                                                                    >
+                                                                                        <option value="">Status</option>
+                                                                                        <option value="Service">Service</option>
+                                                                                        <option value="Ready">Ready</option>
+                                                                                    </select>
+                                                                                    <select
+                                                                                        value={currentItem.condition || formData.condition || defaultNewCondition}
+                                                                                        onChange={(e) => handleIndividualItemChange(index, currentItem.id, 'condition', e.target.value)}
+                                                                                        className="input-field w-full px-2 py-1.5 text-sm"
+                                                                                    >
+                                                                                        <option value="New">New</option>
+                                                                                        <option value="Used">Used</option>
+                                                                                    </select>
+                                                                                    <input
+                                                                                        type="text"
+                                                                                        inputMode="numeric"
+                                                                                        value={currentItem.batteryCondition || ''}
+                                                                                        onChange={(e) => handleIndividualItemChange(index, currentItem.id, 'batteryCondition', e.target.value || undefined)}
+                                                                                        onBlur={(e) => handleIndividualItemChange(index, currentItem.id, 'batteryCondition', normalizeBatteryConditionInput(e.target.value))}
+                                                                                        className="input-field w-full px-2 py-1.5 text-sm"
+                                                                                        placeholder="Battery %"
+                                                                                    />
+                                                                                    <input
+                                                                                        type="number"
+                                                                                        value={currentItem.batteryHealth ?? ''}
+                                                                                        onChange={(e) => handleIndividualItemChange(index, currentItem.id, 'batteryHealth', e.target.value === '' ? undefined : Number(e.target.value))}
+                                                                                        className="input-field w-full px-2 py-1.5 text-sm"
+                                                                                        placeholder="Health %"
+                                                                                        min={0}
+                                                                                        max={100}
+                                                                                    />
+                                                                                </div>
+                                                                            ) : (
+                                                                                <div className="flex flex-wrap gap-2 text-[11px] font-medium">
+                                                                                    <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                                                                        {currentItem.barcode || 'No barcode'}
+                                                                                    </span>
+                                                                                    <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                                                                        {currentItem.productStatus || 'Unassigned'}
+                                                                                    </span>
+                                                                                    <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                                                                        {getDeviceConditionLabel(currentItem)}
+                                                                                    </span>
+                                                                                    <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                                                                        Battery {getDeviceBatteryConditionLabel(currentItem)}
+                                                                                    </span>
+                                                                                    <span className="rounded-full bg-slate-100 px-2 py-1 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                                                                        Health {getDeviceBatteryHealthLabel(currentItem)}
+                                                                                    </span>
+                                                                                </div>
+                                                                            )}
+                                                                        </div>
+                                                                    </td>
                                                                     <td className="p-3 text-center font-mono">
                                                                         <div className="font-bold">{itemBarcode}</div>
                                                                         <div className="text-xs text-slate-500 mt-1">{variant.name}</div>
@@ -1760,13 +2811,15 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                             {!readOnly ? (
                                                                                 <input 
                                                                                     type="text" 
-                                                                                    value={variant.serialNumber || ''} 
-                                                                                    onChange={e => handleVariantChange(index, 'serialNumber', e.target.value)}
+                                                                                    value={currentItem?.serialNumber || ''} 
+                                                                                    onChange={e => currentItem
+                                                                                        ? handleIndividualItemChange(index, currentItem.id, 'serialNumber', e.target.value)
+                                                                                        : handleVariantChange(index, 'serialNumber', e.target.value)}
                                                                                     className="input-field w-full px-2 py-1.5 text-sm"
                                                                                     placeholder="Serial #"
                                                                                 />
                                                                             ) : (
-                                                                                <div>{variant.serialNumber || 'N/A'}</div>
+                                                                                <div>{currentItem?.serialNumber || 'N/A'}</div>
                                                                             )}
                                                                         </td>
                                                                     )}
@@ -1775,57 +2828,15 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                             {!readOnly ? (
                                                                                 <input 
                                                                                     type="text" 
-                                                                                    value={variant.rfidTag || ''} 
-                                                                                    onChange={e => handleVariantChange(index, 'rfidTag', e.target.value)}
-                                                                                    className="input-field w-full px-2 py-1.5 text-sm"
-                                                                                    placeholder="RFID Tag"
-                                                                                />
-                                                                            ) : (
-                                                                                <div>{variant.rfidTag || 'N/A'}</div>
-                                                                            )}
-                                                                        </td>
-                                                                    )}
-                                                                    {showAdvanced && (
-                                                                        <td className="p-3 text-center">
-                                                                            {!readOnly ? (
-                                                                                <input 
-                                                                                    type="text" 
-                                                                                    value={variant.batchNumber || ''} 
-                                                                                    onChange={e => handleVariantChange(index, 'batchNumber', e.target.value)}
-                                                                                    className="input-field w-full px-2 py-1.5 text-sm"
-                                                                                    placeholder="Batch #"
-                                                                                />
-                                                                            ) : (
-                                                                                <div>{variant.batchNumber || 'N/A'}</div>
-                                                                            )}
-                                                                        </td>
-                                                                    )}
-                                                                    {showAdvanced && (
-                                                                        <td className="p-3 text-center">
-                                                                            {!readOnly ? (
-                                                                                <input 
-                                                                                    type="date" 
-                                                                                    value={variant.expiryDate || ''} 
-                                                                                    onChange={e => handleVariantChange(index, 'expiryDate', e.target.value)}
-                                                                                    className="input-field w-full px-2 py-1.5 text-sm"
-                                                                                />
-                                                                            ) : (
-                                                                                <div>{variant.expiryDate ? new Date(variant.expiryDate).toLocaleDateString() : 'N/A'}</div>
-                                                                            )}
-                                                                        </td>
-                                                                    )}
-                                                                    {showAdvanced && (
-                                                                        <td className="p-3 text-center">
-                                                                            {!readOnly ? (
-                                                                                <input 
-                                                                                    type="text" 
-                                                                                    value={variant.notes || ''} 
-                                                                                    onChange={e => handleVariantChange(index, 'notes', e.target.value)}
+                                                                                    value={currentItem?.location || ''} 
+                                                                                    onChange={e => currentItem
+                                                                                        ? handleIndividualItemChange(index, currentItem.id, 'location', e.target.value)
+                                                                                        : handleVariantChange(index, 'notes', e.target.value)}
                                                                                     className="input-field w-full px-2 py-1.5 text-sm"
                                                                                     placeholder="Aisle, shelf, rack, etc."
                                                                                 />
                                                                             ) : (
-                                                                                <div>{variant.notes || 'N/A'}</div>
+                                                                                <div>{currentItem?.location || 'N/A'}</div>
                                                                             )}
                                                                         </td>
                                                                     )}
@@ -1842,6 +2853,62 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                                 const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
                                                                                 const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
                                                                                 
+                                                                                addToPrintQueue({
+                                                                                    productName: formData.name,
+                                                                                    variantName: variant.name,
+                                                                                    barcode: itemBarcode,
+                                                                                    sku: itemBarcode,
+                                                                                    specs: formData.specs || '',
+                                                                                    brand: formData.brand || '',
+                                                                                    model: formData.model || '',
+                                                                                    ram: ramMatch ? ramMatch[1].trim() : (formData.canUpgradeRAM ? 'Upgradable' : ''),
+                                                                                    storage: storageMatch ? storageMatch[1].trim() : (formData.canUpgradeSSD ? 'Upgradable' : ''),
+                                                                                    cpu: cpuMatch ? cpuMatch[1].trim() : '',
+                                                                                    condition: currentItem?.condition || formData.condition || '',
+                                                                                    price: variant.salePrice || 0
+                                                                                });
+                                                                                toast.success(`Added "${itemBarcode}" to print queue`, {
+                                                                                    position: 'top-right',
+                                                                                    duration: 2000,
+                                                                                    icon: '🖨️'
+                                                                                });
+                                                                            }}
+                                                                            className="p-2 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-lg transition-colors"
+                                                                            title="Print Label"
+                                                                        >
+                                                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+                                                                            </svg>
+                                                                        </button>
+                                                                    </td>
+                                                                </tr>
+                                                            );
+                                                        }) : Array.from({ length: (variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity }, (_, i) => {
+                                                            const itemBarcode = `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
+                                                            return (
+                                                                <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800">
+                                                                    <td className="p-3 text-center font-medium">{i + 1}</td>
+                                                                    <td className="p-3 text-center font-mono">
+                                                                        <div className="font-bold">{itemBarcode}</div>
+                                                                        <div className="text-xs text-slate-500 mt-1">{variant.name}</div>
+                                                                    </td>
+                                                                    {showAdvanced && <td className="p-3 text-center text-slate-400">N/A</td>}
+                                                                    {showAdvanced && <td className="p-3 text-center text-slate-400">N/A</td>}
+                                                                    {showAdvanced && <td className="p-3 text-center text-slate-400">N/A</td>}
+                                                                    {showAdvanced && <td className="p-3 text-center text-slate-400">N/A</td>}
+                                                                    {showAdvanced && <td className="p-3 text-center text-slate-400">N/A</td>}
+                                                                    <td className="p-3 text-center">
+                                                                        <button 
+                                                                            onClick={() => {
+                                                                                if (!itemBarcode || itemBarcode === 'N/A-1') {
+                                                                                    alert('Please set barcode or SKU first');
+                                                                                    return;
+                                                                                }
+                                                                                const specs = formData.specs || '';
+                                                                                const ramMatch = specs.match(/RAM[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*RAM)/i);
+                                                                                const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
+                                                                                const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
+
                                                                                 addToPrintQueue({
                                                                                     productName: formData.name,
                                                                                     variantName: variant.name,
@@ -1951,15 +3018,48 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                             </div>
 
                             <div className="pt-6 border-t border-slate-200 dark:border-slate-700">
-                                <h3 className="text-lg font-semibold mb-4 text-slate-800 dark:text-slate-200">Body Photos (Per Variant)</h3>
+                                <div className="mb-4 flex flex-wrap items-center gap-2">
+                                    <h3 className="text-lg font-semibold text-slate-800 dark:text-slate-200">Body Photos</h3>
+                                    <ScopeBadge>Per Device ID</ScopeBadge>
+                                </div>
                                 <p className="text-sm text-slate-500 mb-4">Ph A / Ph B / Ph C / Ph D are stored as Cloudinary URLs.</p>
+                                {hasIndividualDeviceRecords && (
+                                    <div className="mb-4 space-y-3">
+                                        <p className="text-sm text-slate-500">
+                                            Photo editing is focused on the selected workspace device to keep image ownership clear.
+                                        </p>
+                                        <ScopeBanner
+                                            title={workspaceItem ? `Photos are linked to ${workspaceItem.id}` : 'Photos follow the selected device'}
+                                            description="Upload and clear actions in this section affect the active Device ID, not every unit in the variant."
+                                        />
+                                    </div>
+                                )}
 
                                 <div className="space-y-6">
-                                    {formData.variants.map((variant, index) => (
+                                    {workspaceVariantEntries.map(({ variant, index }) => {
+                                        const selectedItem = getSelectedIndividualItem(variant, index);
+
+                                        return (
                                         <div key={index} className="bg-slate-50 dark:bg-slate-800/50 p-4 rounded-lg border border-slate-200 dark:border-slate-700">
                                             <div className="font-medium text-slate-700 dark:text-slate-300 mb-3">
                                                 {variant.name || `Variant ${index + 1}`}
                                             </div>
+
+                                            {selectedItem && (
+                                                <div className="mb-4">
+                                                    <label className="block text-sm font-medium mb-1">Unique Device ID</label>
+                                                    <select
+                                                        value={selectedItem.id}
+                                                        onChange={(e) => setSelectedIndividualItem(variant, index, e.target.value)}
+                                                        className="input-field w-full"
+                                                        disabled={readOnly}
+                                                    >
+                                                        {(variant.individualItems || []).map((item) => (
+                                                            <option key={item.id} value={item.id}>{item.id}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            )}
 
                                             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                                                 {([
@@ -1968,7 +3068,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                     { key: 'bodyCPhoto', label: 'Ph C' },
                                                     { key: 'bodyDPhoto', label: 'Ph D' }
                                                 ] as const).map(({ key, label }) => {
-                                                    const url = (variant as any)[key] as string | undefined;
+                                                    const url = selectedItem ? (selectedItem as any)[key] as string | undefined : (variant as any)[key] as string | undefined;
                                                     return (
                                                         <div key={key} className="space-y-2">
                                                             <div className="text-xs font-bold uppercase text-slate-500">{label}</div>
@@ -1986,7 +3086,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                     <button
                                                                         type="button"
                                                                         className="btn btn-secondary btn-sm flex-1"
-                                                                        onClick={() => pickBodyPhoto(index, key)}
+                                                                        onClick={() => pickBodyPhoto(index, key, selectedItem?.id)}
                                                                     >
                                                                         Upload
                                                                     </button>
@@ -1994,7 +3094,9 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                         <button
                                                                             type="button"
                                                                             className="btn btn-danger btn-sm"
-                                                                            onClick={() => handleVariantChange(index, key as any, '')}
+                                                                            onClick={() => selectedItem
+                                                                                ? handleIndividualItemChange(index, selectedItem.id, key, '')
+                                                                                : handleVariantChange(index, key as any, '')}
                                                                         >
                                                                             Clear
                                                                         </button>
@@ -2006,7 +3108,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                 })}
                                             </div>
                                         </div>
-                                    ))}
+                                    )})}
                                 </div>
                             </div>
                         </div>
@@ -2014,7 +3116,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
 
                     {/* Marketing Tab */}
                     {activeTab === 'marketing' && (
-                        <div className="space-y-6 max-w-3xl mx-auto">
+                        <div className="space-y-6 max-w-6xl mx-auto">
                             <div className="space-y-6">
                                 <div>
                                     <label className="block text-xs font-bold uppercase text-slate-500 mb-2">Product Title for Marketing</label>
@@ -2293,7 +3395,9 @@ ${formData.description?.substring(0, 150)}${formData.description && formData.des
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {product?.history?.length ? product.history.map((entry, index) => (
+                                            {product?.history?.length ? [...product.history]
+                                                .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                                                .map((entry, index) => (
                                                 <tr key={index} className="border-b dark:border-slate-700">
                                                     <td className="p-3">{new Date(entry.date).toLocaleString()}</td>
                                                     <td className="p-3">{entry.user}</td>

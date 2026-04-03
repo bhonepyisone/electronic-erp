@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAppStore } from '../hooks/useAppStore';
 import { Notification } from '../types';
-import { subscribeToNotifications, markNotificationAsRead, markAllNotificationsAsRead } from '../services/firestore';
+import { subscribeToNotifications, markNotificationAsRead, markAllNotificationsAsRead } from '../services/firestore/notification.service';
+import CompactFilterBar, { CompactFilterField, CompactFilterSelect } from './CompactFilterBar';
+import UniversalLoader from './UniversalLoader';
 
 interface NotificationFilter {
   type?: string;
@@ -101,6 +103,11 @@ const NotificationsPanel: React.FC = () => {
       default: return 'bg-gray-100 text-gray-800';
     }
   };
+  const activeFilterCount =
+    (filters.type ? 1 : 0) +
+    (filters.readStatus !== undefined ? 1 : 0) +
+    (filters.branchId ? 1 : 0) +
+    (filters.dateRange ? 1 : 0);
 
   return (
     <div className="p-6 bg-white rounded-lg shadow">
@@ -115,111 +122,102 @@ const NotificationsPanel: React.FC = () => {
         </button>
       </div>
       
-      {/* Filters */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Type</label>
-          <select
-            value={filters.type || ''}
-            onChange={(e) => handleFilterChange('type', e.target.value || undefined)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
-          >
-            <option value="">All Types</option>
-            <option value="info">Info</option>
-            <option value="warning">Warning</option>
-            <option value="critical">Critical</option>
-          </select>
-        </div>
-        
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Status</label>
-          <select
-            value={filters.readStatus === undefined ? '' : filters.readStatus.toString()}
-            onChange={(e) => {
-              if (e.target.value === '') {
-                handleFilterChange('readStatus', undefined);
-              } else {
-                handleFilterChange('readStatus', e.target.value === 'true');
-              }
-            }}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
-          >
-            <option value="">All Status</option>
-            <option value="false">Unread</option>
-            <option value="true">Read</option>
-          </select>
-        </div>
-        
-        {(currentUser?.role === 'admin' || currentUser?.role === 'super-admin') && (
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Branch</label>
-            <select
-              value={filters.branchId || ''}
-              onChange={(e) => handleFilterChange('branchId', e.target.value || undefined)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
-            >
-              <option value="">All Branches</option>
-              {branches.map(branch => (
-                <option key={branch.id} value={branch.id}>{branch.name}</option>
-              ))}
-            </select>
+      <CompactFilterBar
+        title="Notification Filters"
+        subtitle="Use the same compact filter language for type, read state, branch, and time window."
+        onReset={() => setFilters({})}
+        resetLabel="Clear Filters"
+        activeFilterCount={activeFilterCount}
+        summary={(
+          <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600">
+            {filteredNotifications.length} of {notifications.length}
           </div>
         )}
-        
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Time Range</label>
-          <select
-            value={filters.dateRange ? 'recent' : ''}
-            onChange={(e) => {
-              if (e.target.value === 'today') {
-                const today = new Date();
-                handleFilterChange('dateRange', {
-                  start: new Date(today.getFullYear(), today.getMonth(), today.getDate()),
-                  end: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1)
-                });
-              } else if (e.target.value === 'week') {
-                const weekAgo = new Date();
-                weekAgo.setDate(weekAgo.getDate() - 7);
-                handleFilterChange('dateRange', {
-                  start: weekAgo,
-                  end: new Date()
-                });
-              } else if (e.target.value === '24h') {
-                const dayAgo = new Date();
-                dayAgo.setHours(dayAgo.getHours() - 24);
-                handleFilterChange('dateRange', {
-                  start: dayAgo,
-                  end: new Date()
-                });
-              } else {
-                handleFilterChange('dateRange', undefined);
-              }
-            }}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
-          >
-            <option value="">All Time</option>
-            <option value="24h">Last 24 Hours</option>
-            <option value="today">Today</option>
-            <option value="week">Last Week</option>
-          </select>
+        className="mb-4"
+      >
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <CompactFilterField label="Type">
+            <CompactFilterSelect
+              value={filters.type || ''}
+              onChange={(e) => handleFilterChange('type', e.target.value || undefined)}
+            >
+              <option value="">All Types</option>
+              <option value="info">Info</option>
+              <option value="warning">Warning</option>
+              <option value="critical">Critical</option>
+            </CompactFilterSelect>
+          </CompactFilterField>
+          <CompactFilterField label="Status">
+            <CompactFilterSelect
+              value={filters.readStatus === undefined ? '' : filters.readStatus.toString()}
+              onChange={(e) => {
+                if (e.target.value === '') {
+                  handleFilterChange('readStatus', undefined);
+                } else {
+                  handleFilterChange('readStatus', e.target.value === 'true');
+                }
+              }}
+            >
+              <option value="">All Status</option>
+              <option value="false">Unread</option>
+              <option value="true">Read</option>
+            </CompactFilterSelect>
+          </CompactFilterField>
+          {(currentUser?.role === 'admin' || currentUser?.role === 'super-admin') && (
+            <CompactFilterField label="Branch">
+              <CompactFilterSelect
+                value={filters.branchId || ''}
+                onChange={(e) => handleFilterChange('branchId', e.target.value || undefined)}
+              >
+                <option value="">All Branches</option>
+                {branches.map(branch => (
+                  <option key={branch.id} value={branch.id}>{branch.name}</option>
+                ))}
+              </CompactFilterSelect>
+            </CompactFilterField>
+          )}
+          <CompactFilterField label="Time Range">
+            <CompactFilterSelect
+              value={filters.dateRange ? 'recent' : ''}
+              onChange={(e) => {
+                if (e.target.value === 'today') {
+                  const today = new Date();
+                  handleFilterChange('dateRange', {
+                    start: new Date(today.getFullYear(), today.getMonth(), today.getDate()),
+                    end: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1)
+                  });
+                } else if (e.target.value === 'week') {
+                  const weekAgo = new Date();
+                  weekAgo.setDate(weekAgo.getDate() - 7);
+                  handleFilterChange('dateRange', {
+                    start: weekAgo,
+                    end: new Date()
+                  });
+                } else if (e.target.value === '24h') {
+                  const dayAgo = new Date();
+                  dayAgo.setHours(dayAgo.getHours() - 24);
+                  handleFilterChange('dateRange', {
+                    start: dayAgo,
+                    end: new Date()
+                  });
+                } else {
+                  handleFilterChange('dateRange', undefined);
+                }
+              }}
+            >
+              <option value="">All Time</option>
+              <option value="24h">Last 24 Hours</option>
+              <option value="today">Today</option>
+              <option value="week">Last Week</option>
+            </CompactFilterSelect>
+          </CompactFilterField>
         </div>
-      </div>
-      
-      {/* Clear Filters Button */}
-      <div className="mb-4">
-        <button
-          onClick={() => setFilters({})}
-          className="text-sm text-blue-600 hover:text-blue-800"
-        >
-          Clear Filters
-        </button>
-      </div>
+      </CompactFilterBar>
       
       {/* Loading State */}
       {loading && (
         <div className="flex justify-center items-center py-8">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
-          <span className="ml-2">Loading notifications...</span>
+          <UniversalLoader size="md" label="Loading notifications..." />
         </div>
       )}
       

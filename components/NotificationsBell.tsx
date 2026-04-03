@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAppStore } from '../hooks/useAppStore';
 import { Notification } from '../types';
-import { subscribeToNotifications, markNotificationAsRead, markAllNotificationsAsRead } from '../services/firestore';
+import { subscribeToNotifications, markNotificationAsRead, markAllNotificationsAsRead } from '../services/firestore/notification.service';
 
 const NotificationsBell: React.FC = () => {
   const { currentUser, notifications } = useAppStore();

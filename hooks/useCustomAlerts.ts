@@ -1,24 +1,11 @@
-import { useEffect } from 'react';
 import { useGlobalModal } from '../components/GlobalModalProvider';
 
 export const useCustomAlerts = () => {
   const { alert, confirm, prompt } = useGlobalModal();
 
-  useEffect(() => {
-    const originalAlert = window.alert;
-    const originalConfirm = window.confirm;
-    const originalPrompt = window.prompt;
-
-    window.alert = alert;
-    window.confirm = confirm;
-    window.prompt = prompt;
-
-    return () => {
-      window.alert = originalAlert;
-      window.confirm = originalConfirm;
-      window.prompt = originalPrompt;
-    };
-  }, [alert, confirm, prompt]);
-
+  // Keep the browser globals untouched.
+  // The modal helpers are Promise-based async APIs, while window.alert/
+  // window.confirm/window.prompt are synchronous. Overriding the globals
+  // makes existing code treat Promises as immediate truthy values.
   return { alert, confirm, prompt };
 };

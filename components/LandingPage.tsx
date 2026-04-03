@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useAppStore } from '../hooks/useAppStore';
-import type { Product } from '../types';
+import { onAuthStateChanged } from 'firebase/auth';
+import type { AppSettings, CompanyInfo, Product } from '../types';
+import { auth } from '../firebase';
+import PublicCatalogLoader from './PublicCatalogLoader';
+import { fetchPublicConfigOnce, subscribeToPublicConfig } from '../services/firestore/public-config.service';
+import { usePublicCatalogProducts } from '../hooks/usePublicCatalogProducts';
+import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 
 // Launch button styles
 const launchButtonStyles = `
@@ -12,7 +17,7 @@ const launchButtonStyles = `
     cursor: pointer;
     font-weight: 500;
     font-size: 17px;
-    padding: 0.8em 1.3em 0.8em 0.9em;
+    padding: 0.08em 0.28em 0.08em 0.18em;
     color: white;
     background: linear-gradient(to right, #0f0c29, #302b63, #24243e);
     border: none;
@@ -39,13 +44,65 @@ const launchButtonStyles = `
   }
 `;
 
+const DEFAULT_PUBLIC_COMPANY_INFO: CompanyInfo = {
+    name: 'My Company',
+    address: '',
+    phone: '',
+    email: '',
+    website: '',
+    logo: '',
+    socials: {},
+    socialLinks: [],
+};
+const DEFAULT_PUBLIC_APP_SETTINGS = {
+    financials: {
+        baseCurrency: 'USD',
+        currencySymbol: '$',
+        currency: {
+            code: 'USD',
+            symbol: '$',
+            position: 'prefix',
+            decimalPlaces: 2,
+            thousandSeparator: ',',
+            decimalSeparator: '.',
+        },
+        taxRate: 0,
+    },
+    pubStore: {
+        floatingChat: {
+            enabled: false,
+            chats: [],
+            position: 'bottom-right',
+        },
+    },
+} as AppSettings;
+
+const mergePublicAppSettings = (incoming?: Partial<AppSettings>): AppSettings => ({
+    ...DEFAULT_PUBLIC_APP_SETTINGS,
+    ...(incoming || {}),
+    financials: {
+        ...DEFAULT_PUBLIC_APP_SETTINGS.financials,
+        ...(incoming?.financials || {}),
+        currency: {
+            ...DEFAULT_PUBLIC_APP_SETTINGS.financials.currency,
+            ...(incoming?.financials?.currency || {}),
+        },
+    },
+    pubStore: {
+        ...DEFAULT_PUBLIC_APP_SETTINGS.pubStore,
+        ...(incoming?.pubStore || {}),
+        floatingChat: {
+            ...DEFAULT_PUBLIC_APP_SETTINGS.pubStore.floatingChat,
+            ...(incoming?.pubStore?.floatingChat || {}),
+        },
+    },
+}) as AppSettings;
+
 const LandingPage: React.FC = () => {
     const [scrolled, setScrolled] = useState(false);
-    const [publicProducts, setPublicProducts] = useState<Product[]>([]);
-    const [productsLoaded, setProductsLoaded] = useState(false);
-    const [loadingTimeout, setLoadingTimeout] = useState(false);
-    
-    const store = useAppStore();
+    const { publicProducts, productsLoaded, loadingTimeout } = usePublicCatalogProducts();
+    const [companyInfo, setCompanyInfo] = useState<CompanyInfo>(DEFAULT_PUBLIC_COMPANY_INFO);
+    const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_PUBLIC_APP_SETTINGS);
     const navigate = useNavigate();
 
     // Inject launch button styles
@@ -62,74 +119,49 @@ const LandingPage: React.FC = () => {
 
     // Check if user is authenticated and redirect to ERP if they are
     useEffect(() => {
-        if (store.currentUser) {
-            navigate('/erp/dashboard');
-        }
-    }, [store.currentUser, navigate]);
+        const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+            if (firebaseUser) {
+                navigate('/erp/dashboard');
+            }
+        });
+
+        return () => {
+            unsubscribe();
+        };
+    }, [navigate]);
+
+    useEffect(() => {
+        let hasLiveConfig = false;
+
+        void fetchPublicConfigOnce()
+            .then((config) => {
+                if (hasLiveConfig) {
+                    return;
+                }
+
+                setCompanyInfo(config.companyInfo || DEFAULT_PUBLIC_COMPANY_INFO);
+                setAppSettings(mergePublicAppSettings(config.appSettings));
+            })
+            .catch((error) => {
+                console.error('LandingPage: failed to fetch public config', error);
+            });
+
+        const unsubscribe = subscribeToPublicConfig((config) => {
+            hasLiveConfig = true;
+            setCompanyInfo(config.companyInfo || DEFAULT_PUBLIC_COMPANY_INFO);
+            setAppSettings(mergePublicAppSettings(config.appSettings));
+        });
+
+        return () => {
+            unsubscribe();
+        };
+    }, []);
 
     useEffect(() => {
         const handleScroll = () => setScrolled(window.scrollY > 20);
         window.addEventListener('scroll', handleScroll);
         return () => window.removeEventListener('scroll', handleScroll);
     }, []);
-
-    // Fetch public products from the publicProducts collection
-    useEffect(() => {
-        const unsubscribe = store.subscribeToPublicProducts((products) => {
-            console.log('LandingPage: Received public products update:', products.length);
-            console.log('LandingPage: Sample product data:', products.slice(0, 2).map(p => ({ id: p.id, name: p.name, live: p.live })));
-            setPublicProducts(products);
-        });
-        
-        // Mark products as loaded once we receive the first batch
-        const loadHandler = setTimeout(() => {
-            setProductsLoaded(true);
-            console.log('LandingPage: Products marked as loaded');
-        }, 100); // Small delay to ensure the subscription is set up
-        
-        return () => {
-            clearTimeout(loadHandler);
-            unsubscribe();
-        };
-    }, [store]);
-
-    // Log when products change to debug live status updates
-    useEffect(() => {
-        console.log('LandingPage: Products updated in state:', publicProducts.length);
-        console.log('LandingPage: Raw products data:', publicProducts.map(p => ({
-            id: p.id,
-            name: p.name,
-            live: p.live,
-            liveType: typeof p.live
-        })));
-        
-        const liveProducts = publicProducts.filter(p => p.live !== false);
-        const notLiveProducts = publicProducts.filter(p => p.live === false);
-        const undefinedLiveProducts = publicProducts.filter(p => p.live === undefined || p.live === null);
-        
-        console.log(`LandingPage: Live products: ${liveProducts.length}`);
-        console.log(`LandingPage: Not live products: ${notLiveProducts.length}`);
-        console.log(`LandingPage: Undefined/Null live products: ${undefinedLiveProducts.length}`);
-        
-        console.log('LandingPage: Filtered products (should show live ones):', liveProducts.map(p => ({
-            id: p.id,
-            name: p.name,
-            live: p.live
-        })));
-        console.log('=======================');
-    }, [publicProducts]);
-
-    // Set a timeout to avoid infinite loading
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            if (!productsLoaded && publicProducts.length === 0) {
-                setLoadingTimeout(true);
-                console.log('LandingPage: Loading timeout reached, showing available products or empty state');
-            }
-        }, 10000); // 10 seconds timeout
-        
-        return () => clearTimeout(timer);
-    }, [productsLoaded, publicProducts.length]);
 
     const scrollToSection = (id: string) => {
         const element = document.getElementById(id);
@@ -153,6 +185,9 @@ const LandingPage: React.FC = () => {
         }
         return 0;
     };
+
+    const currencyConfig = getCurrencyConfigFromSettings(appSettings);
+    const formatMoney = (amount: number) => formatCurrency(amount, currencyConfig);
 
     // Function to render product card
     const ProductCard = ({ product }: { product: Product }) => {
@@ -216,7 +251,7 @@ const LandingPage: React.FC = () => {
                     
                     <div className="mt-auto pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
                         <p className="text-base font-bold text-slate-900 dark:text-white">
-                            {store.appSettings.financials.currencySymbol}{displayPrice?.toLocaleString()}
+                            {formatMoney(displayPrice || 0)}
                         </p>
                     </div>
                 </div>
@@ -240,7 +275,7 @@ const LandingPage: React.FC = () => {
                             J
                         </div>
                         <span className={`font-bold text-xl tracking-tight transition-colors ${scrolled ? 'text-slate-900 dark:text-white' : 'text-white mix-blur-difference'}`}>
-                            {store.companyInfo.name}
+                            {companyInfo.name}
                         </span>
                     </div>
 
@@ -392,9 +427,7 @@ const LandingPage: React.FC = () => {
 
                     {/* Product Grid - Top 6 products with most stock */}
                     {!productsLoaded && !loadingTimeout ? (
-                        <div className="flex justify-center py-12">
-                            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
-                        </div>
+                        <PublicCatalogLoader compact companyName={companyInfo.name} companyLogo={companyInfo.logo} />
                     ) : publicProducts.length > 0 ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                             {/* Sort products by stock quantity and show top 6 */}
@@ -479,7 +512,7 @@ const LandingPage: React.FC = () => {
                     </div>
                     
                     <div className="pt-8 border-t border-slate-900 flex flex-col md:flex-row justify-between items-center gap-4 text-xs text-slate-600">
-                        <p>&copy; {new Date().getFullYear()} {store.companyInfo.name}. All rights reserved.</p>
+                        <p>&copy; {new Date().getFullYear()} {companyInfo.name}. All rights reserved.</p>
                         <p>Powered by <span className="text-indigo-500 font-bold">Vozz ERP</span></p>
                     </div>
                 </div>

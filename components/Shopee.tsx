@@ -1,10 +1,19 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { Suspense, useState, useMemo } from 'react';
 import type { AppStore, ShopeeSettings, ShopeeOrder, Product, MarketplacePriceRule } from '../types';
-import { XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
 import CompactTabs from './CompactTabs';
+import SegmentedStatusFilter from './SegmentedStatusFilter';
 import { Icon } from './icons';
 import { getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import UniversalLoader from './UniversalLoader';
+
+const AreaMetricChart = React.lazy(() => import('./AreaMetricChart'));
+
+const ChartFallback = () => (
+    <div className="flex h-80 items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/30">
+        <UniversalLoader size="md" label={null} />
+    </div>
+);
 
 const Shopee: React.FC<{ store: AppStore; target?: string }> = ({ store, target }) => {
     const { shopeeSettings, updateShopeeSettings, shopeeOrders, syncShopeeOrders, shipShopeeOrder, products, productCategories, appSettings, syncProductMarketingToShopee } = store;
@@ -118,25 +127,15 @@ const ShopeeDashboard: React.FC<{ orders: ShopeeOrder[], currency: string }> = (
                         </select>
                     </div>
                     <div className="h-80">
-                        <ResponsiveContainer width="100%" height={288}>
-                            <AreaChart data={salesData}>
-                                <defs>
-                                    <linearGradient id="colorSales" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="5%" stopColor="#f97316" stopOpacity={0.1}/>
-                                        <stop offset="95%" stopColor="#f97316" stopOpacity={0}/>
-                                    </linearGradient>
-                                </defs>
-                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.1)" />
-                                <XAxis dataKey="date" tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} dy={10} />
-                                <YAxis tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} dx={-10} />
-                                <Tooltip 
-                                    contentStyle={{ backgroundColor: 'rgba(30, 41, 59, 0.9)', border: 'none', borderRadius: '8px', color: 'white', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
-                                    itemStyle={{ color: '#fdba74' }}
-                                    formatter={(value: number) => [`${currency}${value}`, 'Sales']}
-                                />
-                                <Area type="monotone" dataKey="sales" stroke="#f97316" strokeWidth={3} fill="url(#colorSales)" />
-                            </AreaChart>
-                        </ResponsiveContainer>
+                        <Suspense fallback={<ChartFallback />}>
+                            <AreaMetricChart
+                                data={salesData}
+                                xDataKey="date"
+                                areas={[{ dataKey: 'sales', name: 'Sales', stroke: '#f97316' }]}
+                                tooltipFormatter={(value: number) => [`${currency}${value}`, 'Sales']}
+                                height={288}
+                            />
+                        </Suspense>
                     </div>
                 </div>
                 
@@ -189,6 +188,11 @@ const ActionItem: React.FC<{ label: string, count: number, color: string }> = ({
 const ShopeeOrdersView: React.FC<{ orders: ShopeeOrder[], syncOrders: () => void, shipOrder: (sn: string, tracking: string) => void, currency: string }> = ({ orders, syncOrders, shipOrder, currency }) => {
     const [filter, setFilter] = useState<'ALL' | 'READY_TO_SHIP' | 'SHIPPED' | 'COMPLETED' | 'CANCELLED'>('ALL');
     const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set());
+    const statusOptions = (['ALL', 'READY_TO_SHIP', 'SHIPPED', 'COMPLETED', 'CANCELLED'] as const).map(status => ({
+        value: status,
+        label: status.replace(/_/g, ' '),
+        count: status === 'ALL' ? orders.length : orders.filter(order => order.orderStatus === status).length,
+    }));
     
     const filteredOrders = orders.filter(o => filter === 'ALL' || o.orderStatus === filter);
 
@@ -222,21 +226,7 @@ const ShopeeOrdersView: React.FC<{ orders: ShopeeOrder[], syncOrders: () => void
     return (
         <div className="space-y-6">
              <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 flex flex-wrap justify-between items-center gap-4">
-                <div className="flex gap-2 overflow-x-auto no-scrollbar py-1">
-                     {(['ALL', 'READY_TO_SHIP', 'SHIPPED', 'COMPLETED', 'CANCELLED'] as const).map(status => (
-                        <button 
-                            key={status} 
-                            onClick={() => setFilter(status)}
-                            className={`px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
-                                filter === status 
-                                ? 'bg-orange-600 text-white shadow-md shadow-orange-500/20' 
-                                : 'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600'
-                            }`}
-                        >
-                            {status.replace(/_/g, ' ')}
-                        </button>
-                    ))}
-                </div>
+                <SegmentedStatusFilter options={statusOptions} value={filter} onChange={(value) => setFilter(value as typeof filter)} theme="orange" />
                 <div className="flex gap-3">
                     {selectedOrders.size > 0 && (
                         <button onClick={handleMassShip} className="btn btn-primary btn-sm bg-orange-600 hover:bg-orange-700 text-white shadow-sm">

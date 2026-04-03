@@ -1,24 +1,46 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { db } from '../../../firebase';
 import { doc, getDoc } from 'firebase/firestore';
-import type { Customer } from '../../../types';
+import type { Customer, SaleTransaction } from '../../../types';
+import { useModal } from '../ModalContext';
+import { useAppStore } from '../../../hooks/useAppStore';
+import CustomerProfile from '../../CustomerProfile';
 import { Icon } from '../../icons';
+import UniversalLoader from '../../UniversalLoader';
 
 interface CustomerViewProps {
   customerId: string;
 }
 
 export const CustomerView: React.FC<CustomerViewProps> = ({ customerId }) => {
+  const navigate = useNavigate();
+  const { closeModal } = useModal();
+  const store = useAppStore();
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const canViewProfile = ['super-admin', 'admin', 'business-owner'].includes(store.currentUser?.role ?? '');
 
   useEffect(() => {
+    if (!canViewProfile) {
+      setLoading(false);
+      setError('You do not have permission to view this customer profile.');
+      return;
+    }
+
     const fetchCustomer = async () => {
       try {
         setLoading(true);
         setError(null);
-        
+
+        const cachedCustomer = store.customers.find((c) => c.id === customerId);
+        if (cachedCustomer) {
+          setCustomer(cachedCustomer);
+          setLoading(false);
+          return;
+        }
+
         const customerDoc = await getDoc(doc(db, 'customers', customerId));
         
         if (customerDoc.exists()) {
@@ -37,12 +59,30 @@ export const CustomerView: React.FC<CustomerViewProps> = ({ customerId }) => {
     if (customerId) {
       fetchCustomer();
     }
-  }, [customerId]);
+  }, [customerId, store.customers]);
+
+  useEffect(() => {
+    const cachedCustomer = store.customers.find((c) => c.id === customerId);
+    if (cachedCustomer) {
+      setCustomer(cachedCustomer);
+      setError(null);
+      setLoading(false);
+    }
+  }, [customerId, store.customers]);
+
+  const customerSales = useMemo<SaleTransaction[]>(() => {
+    if (!customerId) return [];
+    const customerEmail = customer?.email?.toLowerCase() ?? '';
+    return store.sales.filter((sale) => (
+      sale.customerId === customerId ||
+      (customerEmail && sale.customerEmail?.toLowerCase() === customerEmail)
+    ));
+  }, [customerId, customer?.email, store.sales]);
 
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+        <UniversalLoader size="md" label={null} />
       </div>
     );
   }
@@ -66,34 +106,29 @@ export const CustomerView: React.FC<CustomerViewProps> = ({ customerId }) => {
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100 mb-4">Customer Information</h3>
-        <div className="space-y-3">
-          <div>
-            <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Name</label>
-            <p className="text-slate-900 dark:text-slate-100">{customer.name}</p>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Email</label>
-            <p className="text-slate-900 dark:text-slate-100">{customer.email || 'N/A'}</p>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Phone</label>
-            <p className="text-slate-900 dark:text-slate-100">{customer.phone || 'N/A'}</p>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Address</label>
-            <p className="text-slate-900 dark:text-slate-100">{customer.address || 'N/A'}</p>
-          </div>
-        </div>
-      </div>
-
-      <div className="pt-4 border-t border-slate-200 dark:border-slate-700">
-        <div className="text-sm text-slate-500 dark:text-slate-400">
-          ID: {customer.id}
-        </div>
-      </div>
-    </div>
+    <CustomerProfile
+      customer={{
+        ...customer,
+        tags: customer.tags ?? [],
+        type: customer.type ?? 'retail',
+        notes: customer.notes ?? [],
+        loyaltyPoints: customer.loyaltyPoints ?? 0,
+        loyaltyTier: customer.loyaltyTier ?? 'Bronze',
+        totalPurchases: customer.totalPurchases ?? 0,
+        creditLimit: customer.creditLimit ?? 0,
+        creditBalance: customer.creditBalance ?? 0
+      }}
+      sales={customerSales}
+      store={store}
+      onBack={closeModal}
+      onAddNote={(text) => store.addCustomerNote(customer.id, text)}
+      updateCustomer={(nextCustomer) => store.updateCustomer(nextCustomer)}
+      onCreateSale={() => {
+        store.setPosCustomer(customer.id);
+        closeModal();
+        navigate('/erp/pos');
+      }}
+      onProcessPayment={(id, amount, notes) => store.processDebtPayment(id, amount, notes)}
+    />
   );
 };

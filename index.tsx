@@ -6,6 +6,71 @@ import { ConfigProvider, theme } from 'antd';
 import App from './App';
 import './index.css';
 
+const CHUNK_RELOAD_MARKER_KEY = 'erp:last-failed-chunk-url';
+
+const isChunkLoadFailure = (value: unknown): value is string => {
+  if (typeof value !== 'string') {
+    return false;
+  }
+
+  return (
+    value.includes('Failed to fetch dynamically imported module') ||
+    value.includes('Importing a module script failed') ||
+    value.includes('Loading chunk') ||
+    value.includes('ChunkLoadError')
+  );
+};
+
+const extractChunkUrl = (value: string): string => {
+  const urlMatch = value.match(/https?:\/\/\S+/);
+  return urlMatch?.[0] || value;
+};
+
+const reloadForChunkMismatch = (details: string) => {
+  if (typeof window === 'undefined' || typeof window.sessionStorage === 'undefined') {
+    return;
+  }
+
+  const failedChunkUrl = extractChunkUrl(details);
+  const previousFailedChunkUrl = window.sessionStorage.getItem(CHUNK_RELOAD_MARKER_KEY);
+
+  if (previousFailedChunkUrl === failedChunkUrl) {
+    return;
+  }
+
+  window.sessionStorage.setItem(CHUNK_RELOAD_MARKER_KEY, failedChunkUrl);
+
+  const nextUrl = new URL(window.location.href);
+  nextUrl.searchParams.set('__chunk-reload', Date.now().toString());
+  window.location.replace(nextUrl.toString());
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event: Event) => {
+    const payload = (event as Event & { payload?: unknown }).payload;
+    const message = payload instanceof Error ? payload.message : String(payload || '');
+
+    if (isChunkLoadFailure(message)) {
+      event.preventDefault();
+      reloadForChunkMismatch(message);
+    }
+  });
+
+  window.addEventListener('error', (event) => {
+    if (isChunkLoadFailure(event.message)) {
+      reloadForChunkMismatch(event.message);
+    }
+  });
+
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason instanceof Error ? event.reason.message : String(event.reason || '');
+
+    if (isChunkLoadFailure(reason)) {
+      reloadForChunkMismatch(reason);
+    }
+  });
+}
+
 const rootElement = document.getElementById('root');
 if (!rootElement) {
   throw new Error("Could not find root element to mount to");

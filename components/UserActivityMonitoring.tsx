@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import type { AppStore, HistoryLog, User } from '../types';
 import { Table, Button, Tag, Input, Select, DatePicker } from 'antd';
 import type { TableProps } from 'antd';
+import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 
 interface UserActivityMonitoringProps {
   store: AppStore;
@@ -103,6 +104,12 @@ const UserActivityMonitoring: React.FC<UserActivityMonitoringProps> = ({ store, 
     setSelectedUser('All');
     setSelectedAction('All');
   };
+  const activeFilterCount =
+    (searchTerm.trim() ? 1 : 0) +
+    (startDate ? 1 : 0) +
+    (endDate ? 1 : 0) +
+    (selectedUser !== 'All' ? 1 : 0) +
+    (selectedAction !== 'All' ? 1 : 0);
 
   // Group logs by user for summary statistics
   const userActivityStats = useMemo(() => {
@@ -238,102 +245,73 @@ const UserActivityMonitoring: React.FC<UserActivityMonitoringProps> = ({ store, 
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 space-y-4">
-        <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-700 pb-2 mb-2">
-          <h3 className="font-bold text-slate-700 dark:text-slate-300 text-sm uppercase tracking-wider">Filters & Search</h3>
-          <button onClick={clearFilters} className="text-xs text-indigo-600 hover:underline">Reset Filters</button>
-        </div>
-        
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Search */}
-          <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Search</label>
-            <div className="relative">
-              <input 
-                type="text" 
-                placeholder="Search by user, action, or details..." 
-                value={searchTerm} 
-                onChange={e => setSearchTerm(e.target.value)} 
-                className="input-field w-full pl-9" 
-              />
-              <svg xmlns="http://www.w3.org/2000/svg" className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-              </svg>
-            </div>
+      <CompactFilterBar
+        title="Filters & Search"
+        subtitle="Use the same filter layout for activity search, actor, action, and date window."
+        onReset={clearFilters}
+        resetLabel="Reset Filters"
+        activeFilterCount={activeFilterCount}
+        summary={(
+          <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-900/70 dark:text-slate-300">
+            {filteredLogs.length} results
           </div>
-          
-          {/* User Filter */}
-          <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">User</label>
-            <select 
-              value={selectedUser} 
-              onChange={e => setSelectedUser(e.target.value)} 
-              className="input-field w-full"
-            >
+        )}
+      >
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
+          <CompactFilterField label="Search" className="lg:col-span-2">
+            <CompactFilterInput
+              type="text"
+              placeholder="Search by user, action, or details..."
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+            />
+          </CompactFilterField>
+          <CompactFilterField label="User">
+            <CompactFilterSelect value={selectedUser} onChange={e => setSelectedUser(e.target.value)}>
               <option value="All">All Users</option>
               {uniqueUsers.map(user => (
                 <option key={user} value={user}>{user}</option>
               ))}
-            </select>
-          </div>
-          
-          {/* Action Filter */}
-          <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Action</label>
-            <select 
-              value={selectedAction} 
-              onChange={e => setSelectedAction(e.target.value)} 
-              className="input-field w-full"
-            >
+            </CompactFilterSelect>
+          </CompactFilterField>
+          <CompactFilterField label="Action">
+            <CompactFilterSelect value={selectedAction} onChange={e => setSelectedAction(e.target.value)}>
               <option value="All">All Actions</option>
               {uniqueActions.map(action => (
                 <option key={action} value={action}>{action}</option>
               ))}
-            </select>
-          </div>
-          
-          {/* Date Range */}
-          <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Date Range</label>
-            <div className="flex gap-2">
-              <input 
-                type="date" 
-                value={startDate} 
-                onChange={e => setStartDate(e.target.value)} 
-                className="input-field flex-1 text-sm" 
-              />
-              <span className="self-center text-slate-400">to</span>
-              <input 
-                type="date" 
-                value={endDate} 
-                onChange={e => setEndDate(e.target.value)} 
-                className="input-field flex-1 text-sm" 
-              />
-            </div>
-            <div className="flex gap-1 mt-2">
+            </CompactFilterSelect>
+          </CompactFilterField>
+          <CompactFilterField label="From Date">
+            <CompactFilterInput type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
+          </CompactFilterField>
+          <CompactFilterField label="To Date">
+            <CompactFilterInput type="date" value={endDate} onChange={e => setEndDate(e.target.value)} />
+          </CompactFilterField>
+          <CompactFilterField label="Quick Range" className="lg:col-span-2">
+            <div className="flex flex-wrap gap-2">
               <button 
                 onClick={() => setDateRange(7)} 
-                className="text-xs px-2 py-1 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded"
+                className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
               >
                 7d
               </button>
               <button 
                 onClick={() => setDateRange(30)} 
-                className="text-xs px-2 py-1 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded"
+                className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
               >
                 30d
               </button>
               <button 
                 onClick={() => setDateRange(90)} 
-                className="text-xs px-2 py-1 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded"
+                className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
               >
                 90d
               </button>
             </div>
-          </div>
+          </CompactFilterField>
         </div>
-      </div>
+      </CompactFilterBar>
 
       {/* Activity Logs Table */}
       <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
@@ -396,9 +374,6 @@ const UserActivityMonitoring: React.FC<UserActivityMonitoringProps> = ({ store, 
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
                   <p>No activity records found matching your filters.</p>
-                  <Button onClick={clearFilters} type="link" className="text-indigo-500 hover:text-indigo-600 text-sm mt-2 font-medium">
-                    Clear all filters
-                  </Button>
                 </div>
               )
             }}

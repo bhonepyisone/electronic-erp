@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
-import type { AppStore, CustomerPortalUser, Customer } from '../types';
+import React, { useMemo, useState } from 'react';
+import type { AppStore, Customer } from '../types';
 import { Table, Button, Input, message } from 'antd';
 import type { TableProps } from 'antd';
-import { db } from '../firebase';
-import { collection, getDocs, doc, updateDoc, setDoc } from 'firebase/firestore';
+import { doc, updateDoc } from 'firebase/firestore';
 import { httpsCallable, getFunctions } from 'firebase/functions';
+import { db } from '../firebase';
 import { Icon } from './icons';
 
 const { Search } = Input;
@@ -13,163 +13,112 @@ interface CustomerManagementProps {
     store: AppStore;
 }
 
+type CustomerWithPortalMeta = Customer & {
+    portalStatus?: Customer['status'];
+};
+
 const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
-    const { currentUser } = store;
-    const [customers, setCustomers] = useState<CustomerPortalUser[]>([]);
-    const [loading, setLoading] = useState(true);
+    const { currentUser, customers: crmCustomers } = store;
     const [searchTerm, setSearchTerm] = useState('');
 
-    const canManage = currentUser?.role === 'super-admin' || currentUser?.role === 'admin' || currentUser?.role === 'business-owner';
+    const canManage = currentUser?.role === 'super-admin' || currentUser?.role === 'admin';
 
-    useEffect(() => {
-        fetchCustomers();
-    }, []);
+    if (!canManage) {
+        return (
+            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
+                <h2 className="text-lg font-bold mb-2">Customer Portal Management</h2>
+                <p className="text-sm text-slate-500">
+                    Customer approval, blocking, and portal account moderation are limited to admin and super-admin accounts.
+                </p>
+            </div>
+        );
+    }
 
-    const fetchCustomers = async () => {
-        setLoading(true);
+    const handleApprove = async (customer: CustomerWithPortalMeta) => {
         try {
-            const customersQuery = collection(db, 'customers');
-            const snapshot = await getDocs(customersQuery);
-            const customerData = snapshot.docs.map(doc => ({
-                id: doc.id,
-                ...doc.data()
-            })) as CustomerPortalUser[];
-            setCustomers(customerData);
-        } catch (error) {
-            console.error('Error fetching customers:', error);
-            message.error('Failed to fetch customers');
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const handleApprove = async (customer: CustomerPortalUser) => {
-        try {
-            // Update portal customer status
             await updateDoc(doc(db, 'customers', customer.id), {
                 status: 'approved',
                 updatedAt: new Date()
             });
 
-            // Sync to ERP customers collection
-            const erpCustomerData: Omit<Customer, 'id'> = {
-                name: customer.name,
-                email: customer.email,
-                phone: customer.phone,
-                address: customer.address,
-                type: 'retail',
-                tags: ['portal-customer'],
-                creditLimit: customer.creditLimit || 0,
-                creditBalance: customer.creditBalance || 0,
-                notes: [],
-                loyaltyPoints: customer.loyaltyPoints || 0,
-                loyaltyTier: customer.loyaltyTier || 'Bronze',
-                totalPurchases: customer.totalPurchases || 0,
-                createdAt: customer.createdAt
-            };
-
-            // Use the same customerId as the portal customer
-            await setDoc(doc(db, 'customers', customer.customerId), {
-                ...erpCustomerData,
-                id: customer.customerId,
-                portalUid: customer.id, // Link back to portal customer
-                syncedAt: new Date()
-            });
-
-            // Update portal customer with erpCustomerId reference
-            await updateDoc(doc(db, 'customers', customer.id), {
-                erpCustomerId: customer.customerId
-            });
-
-            message.success('Customer approved and synced to ERP successfully');
-            fetchCustomers();
+            message.success('Customer approved successfully');
         } catch (error) {
             console.error('Error approving customer:', error);
             message.error('Failed to approve customer');
         }
     };
 
-    const handleBlock = async (customer: CustomerPortalUser) => {
+    const handleBlock = async (customer: CustomerWithPortalMeta) => {
         if (!confirm(`Are you sure you want to block ${customer.name}?`)) return;
         
         try {
-            // Update portal customer status
             await updateDoc(doc(db, 'customers', customer.id), {
                 status: 'blocked',
                 updatedAt: new Date()
             });
 
-            // Disable Firebase Auth user
-            try {
-                const functions = getFunctions();
-                functions.region = 'us-central1';
-                const disableUser = httpsCallable(functions, 'disableCustomerAuth');
-                await disableUser({ uid: customer.id });
-            } catch (authError) {
-                console.error('Error disabling Firebase user:', authError);
-            }
-
-            // Update ERP customer if exists
-            if (customer.erpCustomerId) {
-                await updateDoc(doc(db, 'customers', customer.erpCustomerId), {
-                    status: 'blocked',
-                    updatedAt: new Date()
-                });
+            if (customer.uid) {
+                try {
+                    const functions = getFunctions();
+                    functions.region = 'us-central1';
+                    const disableUser = httpsCallable(functions, 'disableCustomerAuth');
+                    await disableUser({ uid: customer.uid });
+                } catch (authError) {
+                    console.error('Error disabling Firebase user:', authError);
+                }
             }
 
             message.success('Customer blocked successfully');
-            fetchCustomers();
         } catch (error) {
             console.error('Error blocking customer:', error);
             message.error('Failed to block customer');
         }
     };
 
-    const handleUnblock = async (customer: CustomerPortalUser) => {
+    const handleUnblock = async (customer: CustomerWithPortalMeta) => {
         try {
-            // Update portal customer status
             await updateDoc(doc(db, 'customers', customer.id), {
                 status: 'approved',
                 updatedAt: new Date()
             });
 
-            // Re-enable Firebase Auth user
-            try {
-                const functions = getFunctions();
-                functions.region = 'us-central1';
-                const enableUser = httpsCallable(functions, 'enableCustomerAuth');
-                await enableUser({ uid: customer.id });
-            } catch (authError) {
-                console.error('Error enabling Firebase user:', authError);
-            }
-
-            // Update ERP customer if exists
-            if (customer.erpCustomerId) {
-                await updateDoc(doc(db, 'customers', customer.erpCustomerId), {
-                    status: 'approved',
-                    updatedAt: new Date()
-                });
+            if (customer.uid) {
+                try {
+                    const functions = getFunctions();
+                    functions.region = 'us-central1';
+                    const enableUser = httpsCallable(functions, 'enableCustomerAuth');
+                    await enableUser({ uid: customer.uid });
+                } catch (authError) {
+                    console.error('Error enabling Firebase user:', authError);
+                }
             }
 
             message.success('Customer unblocked successfully');
-            fetchCustomers();
         } catch (error) {
             console.error('Error unblocking customer:', error);
             message.error('Failed to unblock customer');
         }
     };
 
-    const filteredCustomers = customers.filter(c =>
-        (c.name?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
-        (c.email?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
-        (c.customerId?.toLowerCase() || '').includes(searchTerm.toLowerCase())
+    const mergedCustomers: CustomerWithPortalMeta[] = useMemo(
+        () => crmCustomers.map((customer) => ({
+            ...customer,
+            portalStatus: customer.status
+        })),
+        [crmCustomers]
     );
 
-    const columns: TableProps<CustomerPortalUser>['columns'] = [
+    const filteredCustomers = mergedCustomers.filter(c =>
+        (c.name?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
+        (c.email?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
+        (c.id?.toLowerCase() || '').includes(searchTerm.toLowerCase())
+    );
+
+    const columns: TableProps<CustomerWithPortalMeta>['columns'] = [
         {
             title: 'Customer ID',
-            dataIndex: 'customerId',
-            key: 'customerId',
+            dataIndex: 'id',
+            key: 'id',
             width: 140,
             render: (id) => <span className="font-mono text-xs">{id}</span>
         },
@@ -219,17 +168,19 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
         },
         {
             title: 'Status',
-            dataIndex: 'status',
-            key: 'status',
+            dataIndex: 'portalStatus',
+            key: 'portalStatus',
             render: (status) => {
                 const colors: Record<string, string> = {
                     'pending': 'bg-yellow-100 text-yellow-800',
                     'approved': 'bg-green-100 text-green-800',
-                    'blocked': 'bg-red-100 text-red-800'
+                    'blocked': 'bg-red-100 text-red-800',
+                    'no-portal': 'bg-slate-100 text-slate-600'
                 };
+                const normalizedStatus = status || 'no-portal';
                 return (
-                    <span className={`px-2 py-1 rounded-full text-xs font-medium ${colors[status] || 'bg-gray-100'}`}>
-                        {status}
+                    <span className={`px-2 py-1 rounded-full text-xs font-medium ${colors[normalizedStatus] || 'bg-gray-100'}`}>
+                        {normalizedStatus === 'no-portal' ? 'No Portal' : normalizedStatus}
                     </span>
                 );
             }
@@ -240,7 +191,7 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
             width: 200,
             render: (_, record) => (
                 <div className="flex gap-2">
-                    {record.status === 'pending' && canManage && (
+                    {record.portalStatus === 'pending' && (
                         <Button
                             type="primary"
                             size="small"
@@ -249,7 +200,7 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
                             Approve
                         </Button>
                     )}
-                    {record.status === 'approved' && canManage && (
+                    {record.portalStatus === 'approved' && (
                         <Button
                             danger
                             size="small"
@@ -258,7 +209,7 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
                             Block
                         </Button>
                     )}
-                    {record.status === 'blocked' && canManage && (
+                    {record.portalStatus === 'blocked' && (
                         <Button
                             size="small"
                             onClick={() => handleUnblock(record)}
@@ -280,7 +231,7 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
                     style={{ width: 300 }}
                     allowClear
                 />
-                <Button onClick={fetchCustomers} icon={<Icon name="refresh-cw" size={16} />}>
+                <Button onClick={() => message.success('Customer list refreshed')} icon={<Icon name="refresh-cw" size={16} />}>
                     Refresh
                 </Button>
             </div>
@@ -289,7 +240,6 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
                 columns={columns}
                 dataSource={filteredCustomers}
                 rowKey="id"
-                loading={loading}
                 pagination={{
                     pageSize: 10,
                     showSizeChanger: true,

@@ -1,19 +1,122 @@
 
-import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import React, { Suspense, useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import type { AppStore, Product, ProductVariant, InventoryLog, PurchaseOrder, PurchaseOrderItem, QualityCheckpoint, PrintQueueItem } from '../types';
 import { useModal } from '../hooks/useModal';
 import { useModal as useEntityModal } from './modals/ModalContext';
-import ProductProfileModal from './ProductProfileModal';
 import UniversalSegmentedTabs from './UniversalSegmentedTabs';
 import ActionToolbar from './ActionToolbar';
-import { BrowserMultiFormatReader, NotFoundException } from '@zxing/library';
+import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
+import InventoryCatalogFilters, { matchesSalesTypeFilter } from './inventory/InventoryCatalogFilters';
 import { Icon } from './icons';
+import HoverHint from './HoverHint';
 import toast from 'react-hot-toast';
 import { formatCurrency as formatCurrencyNew, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
-import { Table, Button, Switch } from 'antd';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
-import Barcode from 'react-barcode';
-import { parseProductsFromImportCsv } from '../utils/productImport';
+import LazyBarcode, { ensureBarcodeComponentLoaded, preloadBarcode } from './barcode/LazyBarcode';
+import { PRODUCT_IMPORT_TEMPLATE_COLUMNS, PRODUCT_IMPORT_TEMPLATE_HEADERS } from '../utils/productImportTemplate';
+
+const ProductProfileModal = React.lazy(() => import('./ProductProfileModal'));
+const PurchaseOrderModal = React.lazy(() => import('./inventory/PurchaseOrderModal'));
+const LazyDemandForecastingView = React.lazy(() => import('./inventory/DemandForecastingView'));
+const LazyExpirationMonitoringView = React.lazy(() => import('./inventory/InventoryAnalyticsViews').then((module) => ({ default: module.ExpirationMonitoringView })));
+const LazyBatchTrackingView = React.lazy(() => import('./inventory/InventoryAnalyticsViews').then((module) => ({ default: module.BatchTrackingView })));
+const LazyInventoryAgingView = React.lazy(() => import('./inventory/InventoryAnalyticsViews').then((module) => ({ default: module.InventoryAgingView })));
+const LazyAuditTrailView = React.lazy(() => import('./inventory/InventoryAnalyticsViews').then((module) => ({ default: module.AuditTrailView })));
+const LazyTransferHistoryView = React.lazy(() => import('./inventory/InventoryOperationsViews').then((module) => ({ default: module.TransferHistoryView })));
+const LazyPurchaseOrdersView = React.lazy(() => import('./inventory/InventoryOperationsViews').then((module) => ({ default: module.PurchaseOrdersView })));
+const LazyPreOrderInventoryView = React.lazy(() => import('./inventory/InventoryOperationsViews').then((module) => ({ default: module.PreOrderInventoryView })));
+
+const INITIAL_INVENTORY_RENDER_COUNT = 20;
+const LABEL_PAGE_WIDTH_MM = 210;
+const LABEL_PAGE_HEIGHT_MM = 297;
+const LABEL_COLUMNS = 3;
+const LABEL_ROWS = 10;
+const LABEL_GAP_MM = 1;
+const LABEL_PAGE_PADDING_MM = 2;
+const LABEL_BARCODE_HEIGHT_PX = 28;
+const LABEL_BARCODE_MODULE_WIDTH = 1.5;
+const LABEL_CELL_INNER_PADDING_MM = 1;
+
+const escapeHtml = (value: string) =>
+    value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+    type?: 'default' | 'primary';
+    danger?: boolean;
+    size?: 'small' | 'middle' | 'large';
+    iconOnly?: boolean;
+};
+
+const Button: React.FC<ButtonProps> = ({
+    type = 'default',
+    danger = false,
+    size = 'middle',
+    iconOnly = false,
+    className = '',
+    children,
+    disabled,
+    ...props
+}) => {
+    const sizeClass = iconOnly
+        ? (size === 'small' ? 'h-7 w-7 text-xs' : size === 'large' ? 'h-9 w-9 text-sm' : 'h-8 w-8 text-sm')
+        : size === 'small'
+            ? 'px-3 py-1.5 text-xs'
+            : size === 'large'
+                ? 'px-5 py-2.5 text-sm'
+                : 'px-4 py-2 text-sm';
+    const variantClass = danger
+        ? 'bg-red-600 text-white hover:bg-red-700'
+        : type === 'primary'
+            ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-100 dark:hover:bg-slate-600';
+
+    return (
+        <button
+            {...props}
+            disabled={disabled}
+            className={`inline-flex items-center justify-center rounded-lg font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${sizeClass} ${variantClass} ${className}`.trim()}
+        >
+            {children}
+        </button>
+    );
+};
+
+const InventoryIconButton: React.FC<ButtonProps & { label: string; side?: 'top' | 'bottom' }> = ({
+    label,
+    side = 'top',
+    children,
+    ...props
+}) => (
+    <HoverHint label={label} side={side}>
+        <Button
+            {...props}
+            iconOnly
+            aria-label={label}
+            title={label}
+        >
+            {children}
+        </Button>
+    </HoverHint>
+);
+
+const Switch: React.FC<{ checked: boolean; onChange: (checked: boolean) => void }> = ({ checked, onChange }) => (
+    <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${checked ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-600'}`}
+    >
+        <span
+            className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-5' : 'translate-x-1'}`}
+        />
+    </button>
+);
 // Extend Navigator interface for Web Bluetooth API
 declare global {
   interface Navigator {
@@ -49,7 +152,204 @@ declare global {
     startNotifications(): Promise<void>;
     value?: DataView;
   }
+
+  interface DetectedBarcode {
+    rawValue?: string;
+  }
+
+  interface BarcodeDetector {
+    detect(source: ImageBitmapSource): Promise<DetectedBarcode[]>;
+  }
+
+  interface BarcodeDetectorStatic {
+    new (options?: { formats?: string[] }): BarcodeDetector;
+    getSupportedFormats?: () => Promise<string[]>;
+  }
+
+  interface Window {
+    BarcodeDetector?: BarcodeDetectorStatic;
+  }
 }
+
+const excelCellToString = (value: unknown): string => {
+    if (value === null || value === undefined) return '';
+    if (value instanceof Date) return value.toISOString().slice(0, 10);
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (typeof value === 'object') {
+        const cellValue = value as {
+            text?: string;
+            hyperlink?: string;
+            result?: unknown;
+            richText?: Array<{ text?: string }>;
+        };
+        if (Array.isArray(cellValue.richText)) {
+            return cellValue.richText.map((part) => part.text ?? '').join('');
+        }
+        if (cellValue.result !== undefined) {
+            return excelCellToString(cellValue.result);
+        }
+        if (typeof cellValue.text === 'string') {
+            return cellValue.text;
+        }
+        if (typeof cellValue.hyperlink === 'string') {
+            return cellValue.hyperlink;
+        }
+    }
+    return String(value);
+};
+
+const readImportTableFromXlsx = async (file: File): Promise<string[][]> => {
+    const excelJsModule = await import('exceljs');
+    const ExcelJS = excelJsModule.default ?? excelJsModule;
+    const workbook = new ExcelJS.Workbook();
+    const buffer = await file.arrayBuffer();
+    await workbook.xlsx.load(buffer);
+
+    for (const worksheet of workbook.worksheets) {
+        const rows: string[][] = [];
+        worksheet.eachRow({ includeEmpty: false }, (row) => {
+            const rowValues = Array.isArray(row.values) ? row.values.slice(1) : [];
+            const normalizedRow = rowValues.map((cell) => excelCellToString(cell).trim());
+            if (normalizedRow.some((cell) => cell !== '')) {
+                rows.push(normalizedRow);
+            }
+        });
+
+        if (rows.length > 0) {
+            return rows;
+        }
+    }
+
+    return [];
+};
+
+type ProductImportReport = {
+    fileName: string;
+    importedCount: number;
+    warnings: string[];
+};
+
+const ProductImportReportModal: React.FC<{
+    report: ProductImportReport;
+    onClose: () => void;
+}> = ({ report, onClose }) => (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-labelledby="product-import-report-title">
+        <div className="w-full max-w-3xl overflow-hidden rounded-2xl border border-amber-200 bg-white shadow-2xl dark:border-amber-900/60 dark:bg-slate-900">
+            <div className="border-b border-slate-200 bg-amber-50 px-6 py-4 dark:border-slate-700 dark:bg-amber-950/30">
+                <div className="flex items-start justify-between gap-4">
+                    <div>
+                        <h2 id="product-import-report-title" className="text-lg font-bold text-slate-900 dark:text-white">
+                            Import Completed With Warnings
+                        </h2>
+                        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                            {report.importedCount} product(s) imported from {report.fileName}.
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="rounded-lg p-2 text-slate-500 transition hover:bg-white/70 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                        aria-label="Close import report"
+                    >
+                        <Icon name="x" size={18} />
+                    </button>
+                </div>
+            </div>
+            <div className="px-6 py-5">
+                <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-800/80">
+                        <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Imported</div>
+                        <div className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">{report.importedCount}</div>
+                    </div>
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 dark:border-amber-900/60 dark:bg-amber-950/30">
+                        <div className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">Warnings</div>
+                        <div className="mt-1 text-2xl font-bold text-amber-800 dark:text-amber-200">{report.warnings.length}</div>
+                    </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700">
+                    <div className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200">
+                        Review Warnings
+                    </div>
+                    <div className="max-h-[360px] overflow-y-auto px-4 py-3">
+                        <ul className="space-y-2">
+                            {report.warnings.map((warning, index) => (
+                                <li key={`${warning}-${index}`} className="rounded-lg bg-slate-50 px-3 py-2 text-sm leading-6 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                    {warning}
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </div>
+            </div>
+            <div className="flex justify-end border-t border-slate-200 px-6 py-4 dark:border-slate-700">
+                <button
+                    type="button"
+                    onClick={onClose}
+                    className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                >
+                    Close
+                </button>
+            </div>
+        </div>
+    </div>
+);
+
+const sumBranchStock = (branchStock?: Record<string, number>) => {
+    const values = Object.values(branchStock || {}).map((value) => {
+        const numericValue = Number(value);
+        return Number.isFinite(numericValue) ? Math.max(0, numericValue) : 0;
+    });
+
+    if (values.length === 0) {
+        return undefined;
+    }
+
+    return values.reduce((sum, value) => sum + value, 0);
+};
+
+const applyInventoryLogsToProducts = (
+    products: Product[],
+    logs: Array<Omit<InventoryLog, 'id' | 'date'>>
+) => {
+    const productMap = new Map(products.map((product) => [product.id, product]));
+    const changedProducts = new Map<string, Product>();
+
+    logs.forEach((log) => {
+        const product = productMap.get(log.productId);
+        if (!product) {
+            return;
+        }
+
+        const variantIndex = product.variants.findIndex((variant) => variant.id === log.variantId);
+        if (variantIndex === -1) {
+            return;
+        }
+
+        const variants = [...product.variants];
+        const variant = variants[variantIndex];
+        const branchStock = { ...(variant.branchStock || {}) };
+        const currentBranchQuantity = branchStock[log.branchId] || 0;
+        const nextBranchQuantity = Math.max(0, currentBranchQuantity + log.quantityChange);
+        branchStock[log.branchId] = nextBranchQuantity;
+
+        variants[variantIndex] = {
+            ...variant,
+            branchStock,
+            quantity: sumBranchStock(branchStock) ?? Math.max(0, (variant.quantity || 0) + log.quantityChange)
+        };
+
+        const nextProduct = {
+            ...product,
+            variants
+        };
+
+        productMap.set(product.id, nextProduct);
+        changedProducts.set(product.id, nextProduct);
+    });
+
+    return Array.from(changedProducts.values());
+};
 
 const Inventory: React.FC<{ store: AppStore }> = ({ store }) => {
     // Global modal hook for the entire inventory component
@@ -59,7 +359,7 @@ const Inventory: React.FC<{ store: AppStore }> = ({ store }) => {
     // Entity modal hook
     const { openModal: openEntityModal } = useEntityModal();
 
-    const [activeTab, setActiveTab] = useState<'products' | 'services' | 'history' | 'print' | 'archive' | 'suppliers' | 'alerts' | 'serial' | 'expiry' | 'batch'>('products');
+    const [activeTab, setActiveTab] = useState<'products' | 'services' | 'history' | 'print' | 'archive' | 'suppliers' | 'alerts' | 'serial' | 'expiry' | 'batch' | 'audit' | 'aging' | 'forecast' | 'transfers' | 'purchase-orders' | 'pre-orders'>('products');
 
 
 
@@ -109,14 +409,46 @@ const Inventory: React.FC<{ store: AppStore }> = ({ store }) => {
                 {activeTab === 'suppliers' && <SupplierAnalyticsView store={store} />}
                 {activeTab === 'alerts' && <LowStockAlertsView store={store} />}
                 {activeTab === 'serial' && <SerialNumberTrackingView store={store} />}
-                {activeTab === 'expiry' && <ExpirationMonitoringView store={store} />}
-                {activeTab === 'batch' && <BatchTrackingView store={store} />}
-                {activeTab === 'audit' && <AuditTrailView store={store} />}
-                {activeTab === 'aging' && <InventoryAgingView store={store} />}
-                {activeTab === 'forecast' && <DemandForecastingView store={store} />}
-                {activeTab === 'transfers' && <TransferHistoryView store={store} />}
-                {activeTab === 'purchase-orders' && <PurchaseOrdersView store={store} />}
-                {activeTab === 'pre-orders' && <PreOrderInventoryView store={store} />}
+                {activeTab === 'expiry' && (
+                    <Suspense fallback={null}>
+                        <LazyExpirationMonitoringView store={store} />
+                    </Suspense>
+                )}
+                {activeTab === 'batch' && (
+                    <Suspense fallback={null}>
+                        <LazyBatchTrackingView store={store} />
+                    </Suspense>
+                )}
+                {activeTab === 'audit' && (
+                    <Suspense fallback={null}>
+                        <LazyAuditTrailView store={store} />
+                    </Suspense>
+                )}
+                {activeTab === 'aging' && (
+                    <Suspense fallback={null}>
+                        <LazyInventoryAgingView store={store} />
+                    </Suspense>
+                )}
+                {activeTab === 'forecast' && (
+                    <Suspense fallback={null}>
+                        <LazyDemandForecastingView store={store} />
+                    </Suspense>
+                )}
+                {activeTab === 'transfers' && (
+                    <Suspense fallback={null}>
+                        <LazyTransferHistoryView store={store} />
+                    </Suspense>
+                )}
+                {activeTab === 'purchase-orders' && (
+                    <Suspense fallback={null}>
+                        <LazyPurchaseOrdersView store={store} />
+                    </Suspense>
+                )}
+                {activeTab === 'pre-orders' && (
+                    <Suspense fallback={null}>
+                        <LazyPreOrderInventoryView store={store} />
+                    </Suspense>
+                )}
             </div>
         </div>
     );
@@ -131,7 +463,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     // Entity modal hook
     const { openModal: openEntityModal } = useEntityModal();
 
-    const { products, sales, updateProducts, deleteProducts, currentUser, importProducts, appSettings, productCategories, addInventoryLog, currentBranchId, updateProduct } = store;
+    const { products, productsSyncStatus, sales, updateProducts, deleteProducts, currentUser, importProducts, appSettings, productCategories, addInventoryLog, currentBranchId, updateProduct } = store;
     
     // Filter products to show only services
     const serviceProducts = useMemo(() => {
@@ -143,34 +475,28 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
         openEntityModal('product', product.id);
     };
     
-    // Monitor products loading - ONLY set error on actual network/permission issues
     useEffect(() => {
-        if (store.currentUser) {
-            // Set loading to false after initial load attempt (regardless of product count)
-            const timer = setTimeout(() => {
-                setIsLoadingProducts(false);
-                // Only show error if we suspect actual loading failure (not empty success)
-                if (serviceProducts.length === 0) {
-                    // This is a valid empty state, not an error
-                    console.log('Service products loaded successfully - collection is empty');
-                }
-            }, 3000);
-
-            return () => clearTimeout(timer);
-        } else {
+        if (!store.currentUser) {
             setIsLoadingProducts(false);
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [store.currentUser]);
-
-    // Reset error when products load successfully
-    useEffect(() => {
-        if (serviceProducts.length >= 0) { // Changed from > 0 to >= 0 to handle empty collections
             setProductsLoadError(null);
-            setIsLoadingProducts(false);
+            return;
         }
-         
-    }, [serviceProducts.length]);
+
+        if (productsSyncStatus === 'idle' || productsSyncStatus === 'loading') {
+            setIsLoadingProducts(true);
+            setProductsLoadError(null);
+            return;
+        }
+
+        if (productsSyncStatus === 'error') {
+            setIsLoadingProducts(false);
+            setProductsLoadError('Unable to load products right now. Please refresh and try again.');
+            return;
+        }
+
+        setProductsLoadError(null);
+        setIsLoadingProducts(false);
+    }, [productsSyncStatus, store.currentUser]);
     
     // State for selected products
     const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(new Set());
@@ -213,6 +539,33 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
             }, 0);
         }
     }, [currentBranchId]);
+
+    const formatInventoryListPrice = useCallback((amount: number) => {
+        const currencyConfig = getCurrencyConfigFromSettings(appSettings);
+        return formatCurrencyNew(amount, currencyConfig);
+    }, [appSettings]);
+
+    const getInventoryListPriceSummary = useCallback((
+        product: Product,
+        field: 'salePrice' | 'wholesalePrice'
+    ) => {
+        const values = (product.variants || [])
+            .map((variant) => Number(variant?.[field] ?? 0))
+            .filter((value) => Number.isFinite(value));
+
+        if (values.length === 0) {
+            return '-';
+        }
+
+        const min = Math.min(...values);
+        const max = Math.max(...values);
+
+        if (min === max) {
+            return formatInventoryListPrice(min);
+        }
+
+        return `${formatInventoryListPrice(min)} - ${formatInventoryListPrice(max)}`;
+    }, [formatInventoryListPrice]);
     
     // Filter products based on search and filters
     const filteredProducts = useMemo(() => {
@@ -418,6 +771,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
             const text = e.target?.result as string;
 
             // Prefer the official template parser (supports quoted commas/newlines, JSON fields, etc.)
+            const { parseProductsFromImportCsv } = await import('../utils/productImport');
             const { products: parsedProducts, warnings } = parseProductsFromImportCsv(text, { mode: 'services' });
             if (parsedProducts.length) {
                 if (warnings.length) {
@@ -460,7 +814,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         remark: values[headers.indexOf('remark')] || '',
                         images: values[headers.indexOf('images')] ? values[headers.indexOf('images')].split(',').map(img => img.trim()) : [],
                         salesType: (values[headers.indexOf('salesType')] || 'Both') as 'Retail' | 'Wholesale' | 'Both',
-                        condition: (values[headers.indexOf('condition')] || 'New') as 'New' | 'Used',
+                        condition: (values[headers.indexOf('condition')] || 'Used') as 'New' | 'Used',
                         productStatus: (values[headers.indexOf('productStatus')] || 'Ready') as 'Service' | 'Ready',
                         marketplaceTargets: values[headers.indexOf('marketplaceTargets')] ? values[headers.indexOf('marketplaceTargets')].split(';') : [],
                         live: values[headers.indexOf('live')] === 'true',
@@ -560,7 +914,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             // Add other variant fields as needed
                         }],
                         salesType: 'Both',
-                        condition: 'New',
+                        condition: 'Used',
                         productStatus: 'Service', // Import as service
                     };
                     
@@ -678,9 +1032,19 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     if (isLoadingProducts) {
         return (
             <div className="space-y-6">
-                <div className="bg-white dark:bg-slate-800 p-8 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-                    <p className="text-slate-600 dark:text-slate-400">Loading service products...</p>
+                <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
+                    <div className="animate-pulse space-y-4">
+                        <div className="flex items-center justify-between gap-4">
+                            <div className="h-8 w-48 rounded-lg bg-slate-200 dark:bg-slate-700" />
+                            <div className="h-8 w-28 rounded-lg bg-slate-200 dark:bg-slate-700" />
+                        </div>
+                        <div className="grid grid-cols-1 gap-3">
+                            {[...Array(5)].map((_, index) => (
+                                <div key={index} className="h-16 rounded-xl bg-slate-100 dark:bg-slate-700/60" />
+                            ))}
+                        </div>
+                    </div>
+                    <p className="mt-4 text-center text-slate-600 dark:text-slate-400">Preparing service products...</p>
                 </div>
             </div>
         );
@@ -712,7 +1076,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         id: 'export-selected',
                         label: selectedProductIds.size > 0 ? `Export ${selectedProductIds.size} Selected` : 'Export CSV',
                         icon: (
-                            <Icon name="download" size={16} />
+                            <Icon name="download" size={13} />
                         ),
                         style: 'secondary',
                         onClick: handleDownloadCSV
@@ -721,7 +1085,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         id: 'export-filtered',
                         label: 'Export Filtered',
                         icon: (
-                            <Icon name="download" size={16} />
+                            <Icon name="download" size={13} />
                         ),
                         style: 'secondary',
                         onClick: () => {
@@ -785,7 +1149,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         id: 'import-csv',
                         label: 'Import CSV',
                         icon: (
-                            <Icon name="upload" size={16} />
+                            <Icon name="upload" size={13} />
                         ),
                         style: 'secondary',
                         onClick: () => {
@@ -800,7 +1164,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         id: 'add-service',
                         label: 'Add Service',
                         icon: (
-                            <Icon name="plus" size={16} />
+                            <Icon name="plus" size={13} />
                         ),
                         style: 'primary',
                         onClick: openAddModal
@@ -809,7 +1173,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         id: 'bulk-edit',
                         label: selectedProductIds.size > 0 ? `Bulk Edit (${selectedProductIds.size})` : 'Bulk Edit',
                         icon: (
-                            <Icon name="edit" size={16} />
+                            <Icon name="edit" size={13} />
                         ),
                         style: 'secondary',
                         onClick: () => setIsBulkEditModalOpen(true),
@@ -819,7 +1183,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         id: 'bulk-delete',
                         label: selectedProductIds.size > 0 ? `Delete (${selectedProductIds.size})` : 'Delete Selected',
                         icon: (
-                            <Icon name="trash" size={16} />
+                            <Icon name="trash" size={13} />
                         ),
                         style: 'danger',
                         onClick: handleBulkDelete,
@@ -829,106 +1193,101 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
             />
             
             {/* Filters */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-                    <div>
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Search</label>
-                        <input 
-                            type="text" 
-                            placeholder="Search services..." 
-                            value={searchTerm} 
-                            onChange={e => setSearchTerm(e.target.value)} 
-                            className="input-field w-full"
-                        />
+            <CompactFilterBar
+                title="Filter Services"
+                subtitle="Use the same compact layout for service search, inventory health, supplier, condition, pricing, and paging."
+                onReset={() => {
+                    setSearchTerm('');
+                    setStockFilter('all');
+                    setSupplierFilter('all');
+                    setCategoryFilter('all');
+                    setMinPrice('');
+                    setMaxPrice('');
+                    setConditionFilter('all');
+                    setMarketplaceFilter('all');
+                    setSalesTypeFilter('all');
+                    setDateRange({ start: '', end: '' });
+                    setCurrentPage(1);
+                }}
+                resetLabel="Clear Filters"
+                activeFilterCount={
+                    (searchTerm.trim() ? 1 : 0) +
+                    (stockFilter !== 'all' ? 1 : 0) +
+                    (categoryFilter !== 'all' ? 1 : 0) +
+                    (supplierFilter !== 'all' ? 1 : 0) +
+                    (conditionFilter !== 'all' ? 1 : 0) +
+                    (salesTypeFilter !== 'all' ? 1 : 0) +
+                    (minPrice !== '' ? 1 : 0) +
+                    (maxPrice !== '' ? 1 : 0) +
+                    (itemsPerPage !== 20 ? 1 : 0)
+                }
+                summary={(
+                    <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-900/70 dark:text-slate-300">
+                        {sortedFilteredProducts.length} services
                     </div>
-                    
-                    <div>
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Stock Status</label>
-                        <select value={stockFilter} onChange={e => setStockFilter(e.target.value)} className="input-field w-full">
+                )}
+            >
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-5 xl:grid-cols-6">
+                    <CompactFilterField label="Search" className="lg:col-span-2">
+                        <CompactFilterInput
+                            type="text"
+                            placeholder="Search services..."
+                            value={searchTerm}
+                            onChange={e => setSearchTerm(e.target.value)}
+                        />
+                    </CompactFilterField>
+                    <CompactFilterField label="Stock Status">
+                        <CompactFilterSelect value={stockFilter} onChange={e => setStockFilter(e.target.value)}>
                             <option value="all">All Statuses</option>
                             <option value="in">In Stock</option>
                             <option value="low">Low Stock</option>
                             <option value="out">Out of Stock</option>
-                        </select>
-                    </div>
-
-                    <div>
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Category</label>
-                        <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} className="input-field w-full">
+                        </CompactFilterSelect>
+                    </CompactFilterField>
+                    <CompactFilterField label="Category">
+                        <CompactFilterSelect value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}>
                             <option value="all">All Categories</option>
                             {productCategories.map(cat => <option key={cat} value={cat}>{cat}</option>).slice(0, 20)}
-                        </select>
-                    </div>
-
-                    <div>
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Supplier</label>
-                        <select value={supplierFilter} onChange={e => setSupplierFilter(e.target.value)} className="input-field w-full">
+                        </CompactFilterSelect>
+                    </CompactFilterField>
+                    <CompactFilterField label="Supplier">
+                        <CompactFilterSelect value={supplierFilter} onChange={e => setSupplierFilter(e.target.value)}>
                             <option value="all">All Suppliers</option>
                             {[...new Set(serviceProducts.map(p => p.supplier))].map(supplier => (
                                 <option key={supplier} value={supplier}>{supplier}</option>
                             ))}
-                        </select>
-                    </div>
-
-                    <div>
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Condition</label>
-                        <select value={conditionFilter} onChange={e => setConditionFilter(e.target.value)} className="input-field w-full">
+                        </CompactFilterSelect>
+                    </CompactFilterField>
+                    <CompactFilterField label="Condition">
+                        <CompactFilterSelect value={conditionFilter} onChange={e => setConditionFilter(e.target.value)}>
                             <option value="all">All Conditions</option>
                             <option value="New">New</option>
                             <option value="Used">Used</option>
-                        </select>
-                    </div>
-
-                    <div>
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Sales Type</label>
-                        <select value={salesTypeFilter} onChange={e => setSalesTypeFilter(e.target.value)} className="input-field w-full">
+                        </CompactFilterSelect>
+                    </CompactFilterField>
+                    <CompactFilterField label="Sales Type">
+                        <CompactFilterSelect value={salesTypeFilter} onChange={e => setSalesTypeFilter(e.target.value)}>
                             <option value="all">All Types</option>
                             <option value="Retail">Retail</option>
                             <option value="Wholesale">Wholesale</option>
                             <option value="Both">Both</option>
-                        </select>
-                    </div>
-                </div>
-                
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mt-4">
-                    <div>
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Min Price</label>
-                        <input type="number" placeholder="0" value={minPrice} onChange={e => setMinPrice(e.target.value)} className="input-field w-full" />
-                    </div>
-                    <div>
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Max Price</label>
-                        <input type="number" placeholder="∞" value={maxPrice} onChange={e => setMaxPrice(e.target.value)} className="input-field w-full" />
-                    </div>
-                    <div>
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Items Per Page</label>
-                        <select value={itemsPerPage} onChange={e => setItemsPerPage(parseInt(e.target.value))} className="input-field w-full">
+                        </CompactFilterSelect>
+                    </CompactFilterField>
+                    <CompactFilterField label="Min Price">
+                        <CompactFilterInput type="number" placeholder="0" value={minPrice} onChange={e => setMinPrice(e.target.value)} />
+                    </CompactFilterField>
+                    <CompactFilterField label="Max Price">
+                        <CompactFilterInput type="number" placeholder="∞" value={maxPrice} onChange={e => setMaxPrice(e.target.value)} />
+                    </CompactFilterField>
+                    <CompactFilterField label="Items Per Page">
+                        <CompactFilterSelect value={itemsPerPage} onChange={e => setItemsPerPage(parseInt(e.target.value))}>
                             <option value={20}>20 per page</option>
                             <option value={50}>50 per page</option>
                             <option value={100}>100 per page</option>
-                        </select>
-                    </div>
-                    <div className="flex items-end">
-                        <button 
-                            onClick={() => {
-                                setSearchTerm('');
-                                setStockFilter('all');
-                                setSupplierFilter('all');
-                                setCategoryFilter('all');
-                                setMinPrice('');
-                                setMaxPrice('');
-                                setConditionFilter('all');
-                                setMarketplaceFilter('all');
-                                setSalesTypeFilter('all');
-                                setDateRange({ start: '', end: '' });
-                                setCurrentPage(1);
-                            }}
-                            className="btn btn-secondary w-full"
-                        >
-                            Clear Filters
-                        </button>
-                    </div>
+                        </CompactFilterSelect>
+                    </CompactFilterField>
                 </div>
-            </div>
+            </CompactFilterBar>
             
             {/* Results Summary */}
             <div className="flex justify-between items-center">
@@ -1019,23 +1378,29 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                             </td>
                                             <td className="p-4 text-right">
                                                 <div className="flex justify-end gap-2">
-                                                    <button 
-                                                        onClick={() => handleViewProduct(product)}
-                                                        className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-400"
-                                                        title="View Product"
-                                                    >
-                                                        <Icon name="eye" size={16} />
-                                                    </button>
-                                                    <button 
-                                                        onClick={() => {
-                                                            setEditingProduct(product);
-                                                            setIsModalOpen(true);
-                                                        }}
-                                                        className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-400"
-                                                        title="Edit Product"
-                                                    >
-                                                        <Icon name="edit" size={16} />
-                                                    </button>
+                                                    <HoverHint label="View Product">
+                                                        <button 
+                                                            onClick={() => handleViewProduct(product)}
+                                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-700"
+                                                            aria-label="View Product"
+                                                            title="View Product"
+                                                        >
+                                                            <Icon name="eye" size={13} />
+                                                        </button>
+                                                    </HoverHint>
+                                                    <HoverHint label="Edit Product">
+                                                        <button 
+                                                            onClick={() => {
+                                                                setEditingProduct(product);
+                                                                setIsModalOpen(true);
+                                                            }}
+                                                            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-700"
+                                                            aria-label="Edit Product"
+                                                            title="Edit Product"
+                                                        >
+                                                            <Icon name="edit" size={13} />
+                                                        </button>
+                                                    </HoverHint>
                                                 </div>
                                             </td>
                                         </tr>
@@ -1054,13 +1419,17 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         Page {currentPage} of {totalPages}
                     </div>
                     <div className="flex gap-2">
-                        <button 
-                            onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
-                            disabled={currentPage === 1}
-                            className={`px-4 py-2 rounded-lg ${currentPage === 1 ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-600'}`}
-                        >
-                            Previous
-                        </button>
+                        <HoverHint label="Previous Page">
+                            <button 
+                                onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
+                                disabled={currentPage === 1}
+                                className={`flex h-8 w-8 items-center justify-center rounded-lg border ${currentPage === 1 ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`}
+                                aria-label="Previous Page"
+                                title="Previous Page"
+                            >
+                                <Icon name="chevron-left" size={13} />
+                            </button>
+                        </HoverHint>
                         
                         {[...Array(totalPages)].map((_, i) => {
                             if (i + 1 === currentPage || 
@@ -1081,27 +1450,33 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             return null;
                         })}
                         
-                        <button 
-                            onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
-                            disabled={currentPage === totalPages}
-                            className={`px-4 py-2 rounded-lg ${currentPage === totalPages ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-600'}`}
-                        >
-                            Next
-                        </button>
+                        <HoverHint label="Next Page">
+                            <button 
+                                onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
+                                disabled={currentPage === totalPages}
+                                className={`flex h-8 w-8 items-center justify-center rounded-lg border ${currentPage === totalPages ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-500' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'}`}
+                                aria-label="Next Page"
+                                title="Next Page"
+                            >
+                                <Icon name="chevron-right" size={13} />
+                            </button>
+                        </HoverHint>
                     </div>
                 </div>
             )}
             
             {/* Product Profile Modal */}
             {isModalOpen && (
-                <ProductProfileModal 
-                    product={editingProduct} 
-                    onClose={() => {
-                        setIsModalOpen(false);
-                        setEditingProduct(null);
-                    }} 
-                    store={store} 
-                />
+                <Suspense fallback={null}>
+                    <ProductProfileModal
+                        product={editingProduct}
+                        onClose={() => {
+                            setIsModalOpen(false);
+                            setEditingProduct(null);
+                        }}
+                        store={store}
+                    />
+                </Suspense>
             )}
             
             {/* Bulk Edit Modal */}
@@ -1126,8 +1501,35 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     const { modalState, openModal, closeModal } = useModal<Product>();
     const { openModal: openEntityModal } = useEntityModal();
 
-    const { products, sales, updateProducts, deleteProducts, currentUser, importProducts, appSettings, productCategories, addInventoryLog, currentBranchId, updateProduct, addToPrintQueue } = store;
-    
+    const { products, productsSyncStatus, sales, updateProducts, deleteProducts, currentUser, importProducts, appSettings, productCategories, addInventoryLog, currentBranchId, updateProduct, addToPrintQueue } = store;
+
+    const formatInventoryListPrice = useCallback((amount: number) => {
+        const currencyConfig = getCurrencyConfigFromSettings(appSettings);
+        return formatCurrencyNew(amount, currencyConfig);
+    }, [appSettings]);
+
+    const getInventoryListPriceSummary = useCallback((
+        product: Product,
+        field: 'salePrice' | 'wholesalePrice'
+    ) => {
+        const values = (product.variants || [])
+            .map((variant) => Number(variant?.[field] ?? 0))
+            .filter((value) => Number.isFinite(value));
+
+        if (values.length === 0) {
+            return '-';
+        }
+
+        const min = Math.min(...values);
+        const max = Math.max(...values);
+
+        if (min === max) {
+            return formatInventoryListPrice(min);
+        }
+
+        return `${formatInventoryListPrice(min)} - ${formatInventoryListPrice(max)}`;
+    }, [formatInventoryListPrice]);
+
     // Custom onViewProduct that opens the new entity view modal
     const handleViewProduct = (product: Product) => {
         openEntityModal('product', product.id);
@@ -1146,33 +1548,28 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
         }
     }, [products]);
 
-    // Monitor products loading - ONLY set error on actual network/permission issues
     useEffect(() => {
-        if (store.currentUser) {
-            // Set loading to false after initial load attempt (regardless of product count)
-            const timer = setTimeout(() => {
-                setIsLoadingProducts(false);
-                // Only show error if we suspect actual loading failure (not empty success)
-                if (products.length === 0) {
-                    // This is a valid empty state, not an error
-                    console.log('Products loaded successfully - collection is empty');
-                }
-            }, 3000);
-
-            return () => clearTimeout(timer);
-        } else {
+        if (!store.currentUser) {
             setIsLoadingProducts(false);
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [store.currentUser]);
-
-    // Reset error when products load successfully
-    useEffect(() => {
-        if (products.length >= 0) { // Changed from > 0 to >= 0 to handle empty collections
             setProductsLoadError(null);
-            setIsLoadingProducts(false);
+            return;
         }
-    }, [products.length]);
+
+        if (productsSyncStatus === 'idle' || productsSyncStatus === 'loading') {
+            setIsLoadingProducts(true);
+            setProductsLoadError(null);
+            return;
+        }
+
+        if (productsSyncStatus === 'error') {
+            setIsLoadingProducts(false);
+            setProductsLoadError('Unable to load products right now. Please refresh and try again.');
+            return;
+        }
+
+        setProductsLoadError(null);
+        setIsLoadingProducts(false);
+    }, [productsSyncStatus, store.currentUser]);
     
     // QR Code Generation Function
     const handleGenerateQRCodes = (productIds: string[]) => {
@@ -1316,6 +1713,12 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     const [isStockTransferModalOpen, setIsStockTransferModalOpen] = useState(false);
     const [isPurchaseOrderModalOpen, setIsPurchaseOrderModalOpen] = useState(false);
     const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+    const [importReport, setImportReport] = useState<ProductImportReport | null>(null);
+    const productTableScrollRef = useRef<HTMLDivElement>(null);
+    const productTableHeaderScrollRef = useRef<HTMLDivElement>(null);
+    const syncingProductTableScrollRef = useRef<'header' | 'table' | null>(null);
+    const loadMoreRowsRef = useRef<HTMLDivElement | null>(null);
+    const [productTableScrollWidth, setProductTableScrollWidth] = useState(0);
     
     // Barcode Scanner Buffer for Inventory
     const barcodeBuffer = useRef<string>('');
@@ -1404,6 +1807,16 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
         window.addEventListener('keydown', handleBarcodeKeyDown);
         return () => window.removeEventListener('keydown', handleBarcodeKeyDown);
     }, [handleBarcodeKeyDown]);
+
+    useEffect(() => {
+        const updateProductTableScrollWidth = () => {
+            setProductTableScrollWidth(productTableScrollRef.current?.scrollWidth || 0);
+        };
+
+        updateProductTableScrollWidth();
+        window.addEventListener('resize', updateProductTableScrollWidth);
+        return () => window.removeEventListener('resize', updateProductTableScrollWidth);
+    }, [products.length, currentBranchId]);
 
 
 
@@ -1505,7 +1918,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                     }],
                     salesType: 'Both',
                     marketplaceTargets: [],
-                    condition: 'New'
+                    condition: 'Used'
                 });
                 setIsModalOpen(true);
             }
@@ -1627,8 +2040,15 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
             
             closeButton.addEventListener('click', closeModal);
             
-            // Initialize ZXing barcode reader
-            const codeReader = new BrowserMultiFormatReader();
+            if (!window.BarcodeDetector) {
+                closeModal();
+                alert('Camera barcode scanning is not supported in this browser yet. Please use Chrome or Edge on a modern device, or use a handheld scanner/manual entry.');
+                return;
+            }
+
+            const barcodeDetector = new window.BarcodeDetector({
+                formats: ['qr_code', 'code_128', 'ean_13', 'ean_8', 'upc_a', 'upc_e']
+            });
             
             // Barcode scanning function
             let scanInterval: NodeJS.Timeout | null = null;
@@ -1636,22 +2056,20 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
             const scanFrame = async () => {
                 if (video.readyState === video.HAVE_ENOUGH_DATA) {
                     try {
-                        // Attempt to decode barcode from video
-                        const result = await codeReader.decodeFromVideoElement(video);
-                        if (result) {
-                            alert(`Barcode detected: ${result.getText()}`);
+                        const results = await barcodeDetector.detect(video);
+                        const detectedCode = results.find((result) => result.rawValue)?.rawValue;
+
+                        if (detectedCode) {
+                            alert(`Barcode detected: ${detectedCode}`);
                             
                             // Process the scanned barcode
-                            handleScan(result.getText());
+                            handleScan(detectedCode);
                             
                             // Close the scanner
                             closeModal();
                         }
                     } catch (err) {
-                        // NotFoundException is expected when no barcode is found
-                        if (!(err instanceof NotFoundException)) {
-                            console.error('Error decoding barcode:', err);
-                        }
+                        console.error('Error decoding barcode:', err);
                     }
                 }
             };
@@ -1801,6 +2219,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     // Pagination state
     const [currentPage, setCurrentPage] = useState(1);
     const itemsPerPage = 50; // Adjust as needed
+    const [visibleRowCount, setVisibleRowCount] = useState(INITIAL_INVENTORY_RENDER_COUNT);
     
     const getBranchStock = (p: Product) => {
       const variants = p?.variants ?? [];
@@ -1874,7 +2293,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
             const matchesMinPrice = minPrice === '' || price >= parseFloat(minPrice);
             const matchesMaxPrice = maxPrice === '' || price <= parseFloat(maxPrice);
             const matchesCondition = conditionFilter === 'all' || p.condition === conditionFilter;
-            const matchesSalesType = salesTypeFilter === 'all' || p.salesType === salesTypeFilter;
+            const matchesSalesType = matchesSalesTypeFilter(p.salesType, salesTypeFilter);
             
             // Marketplace filter
             const matchesMarketplace = marketplaceFilter === 'all' || 
@@ -1911,8 +2330,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
             if (valA > valB) return sortConfig.direction === 'asc' ? 1 : -1;
             return 0;
         })
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    , [products, searchTerm, stockFilter, supplierFilter, categoryFilter, minPrice, maxPrice, sortConfig, appSettings.inventory.lowStockThreshold, currentBranchId]);
+    , [products, searchTerm, stockFilter, supplierFilter, categoryFilter, minPrice, maxPrice, conditionFilter, marketplaceFilter, salesTypeFilter, dateRange, sortConfig, appSettings.inventory.lowStockThreshold, currentBranchId]);
 
     // Sort the products according to the sortConfig
     const sortedFilteredProducts = useMemo(() => {
@@ -1946,6 +2364,41 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     // Pagination logic
     const totalPages = Math.ceil((sortedFilteredProducts || []).length / itemsPerPage);
     const paginatedProducts = (sortedFilteredProducts || []).slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
+    const visiblePaginatedProducts = useMemo(
+        () => paginatedProducts.slice(0, visibleRowCount),
+        [paginatedProducts, visibleRowCount]
+    );
+
+    useEffect(() => {
+        setVisibleRowCount(INITIAL_INVENTORY_RENDER_COUNT);
+    }, [categoryFilter, currentPage, paginatedProducts.length, searchTerm, sortConfig, stockFilter, supplierFilter]);
+
+    useEffect(() => {
+        const sentinel = loadMoreRowsRef.current;
+        if (!sentinel || visibleRowCount >= paginatedProducts.length) {
+            return;
+        }
+
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (!entries[0]?.isIntersecting) {
+                    return;
+                }
+
+                setVisibleRowCount((currentCount) =>
+                    Math.min(currentCount + INITIAL_INVENTORY_RENDER_COUNT, paginatedProducts.length)
+                );
+            },
+            {
+                rootMargin: '240px 0px',
+            }
+        );
+
+        observer.observe(sentinel);
+        return () => {
+            observer.disconnect();
+        };
+    }, [paginatedProducts.length, visibleRowCount]);
         
     const handleSelect = (productId: string) => {
       setSelectedProductIds(prev => {
@@ -1984,7 +2437,8 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 await updateProduct({
                     ...product,
                     variants: archivedVariants,
-                    archived: true
+                    archived: true,
+                    live: false
                 });
             });
             
@@ -2011,44 +2465,109 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
             }
             return str;
         };
-            
-        const headers = ['productId', 'productName', 'brand', 'model', 'category', 'supplier', 'description', 'specs', 'remark', 'salesType', 'condition', 'marketplaceTargets', 'marketingTitle', 'marketingDescription', 'marketingTags', 'socialMediaCaption', 'variantId', 'variantName', 'sku', 'barcode', 'warranty', 'costPrice', 'salePrice', 'wholesalePrice', 'ecommercePrice', 'quantity', 'variantMarketingTitle', 'variantMarketingDescription', 'variantMarketingTags', 'variantSocialMediaCaption'];
-        const rows = productsToExport.flatMap(p => 
-            p.variants.map(v => 
-                [
-                    p.id, 
-                    p.name, 
-                    p.brand, 
-                    p.model, 
-                    p.category, 
-                    p.supplier, 
-                    p.description, 
-                    p.specs, 
-                    p.remark, 
-                    p.salesType, 
-                    p.condition, 
-                    p.marketplaceTargets?.join(','), 
-                    p.marketingContent?.title || '',
-                    p.marketingContent?.description || '',
-                    '', // tags field doesn't exist in MarketingContent type
-                    '', // socialMediaCaption (product level doesn't exist)
-                    v.id, 
-                    v.name, 
-                    v.sku, 
-                    v.barcode, 
-                    v.warranty, 
-                    v.costPrice, 
-                    v.salePrice, 
-                    v.wholesalePrice, 
-                    v.ecommercePrice, 
-                    v.quantity,
-                    v.marketingTitle || '',
-                    v.marketingDescription || '',
-                    v.marketingTags?.join(';') || '',
-                    v.socialMediaCaption || ''
-                ].map(escapeCsvCell).join(','))
-        );
-        const csvContent = [headers.join(','), ...rows].join('\n');
+
+        const formatImportBool = (value?: boolean) => value === undefined ? '' : value ? 'yes' : 'no';
+        const formatImportDate = (value?: string | Date | null) => {
+            if (!value) return '';
+            const date = value instanceof Date ? value : new Date(value);
+            return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+        };
+        const buildImportTemplateRow = (product: Product, variant: ProductVariant) => {
+            const row: Record<string, any> = {
+                productId: product.id,
+                productName: product.name,
+                brand: product.brand,
+                model: product.model,
+                category: product.category,
+                supplier: product.supplier,
+                date: product.date || '',
+                customerId: product.customerId || '',
+                description: product.description,
+                specs: product.specs || '',
+                remark: product.remark || '',
+                images: '',
+                salesType: product.salesType || '',
+                condition: product.condition || '',
+                marketplaceTargets: product.marketplaceTargets?.join(';') || '',
+                marketingTitle: product.marketingContent?.title || '',
+                marketingDescription: product.marketingContent?.description || '',
+                marketingTags: '',
+                socialMediaCaption: product.marketingContent?.socialMediaPost || '',
+                productStatus: product.productStatus || '',
+                live: formatImportBool(product.live),
+                archived: formatImportBool(product.archived),
+                batteryCondition: product.batteryCondition || '',
+                canUpgradeRAM: formatImportBool(product.canUpgradeRAM),
+                canUpgradeSSD: formatImportBool(product.canUpgradeSSD),
+                variantId: variant.id,
+                variantName: variant.name,
+                sku: variant.sku || '',
+                barcode: variant.barcode || '',
+                rfidTag: variant.rfidTag || '',
+                serialNumber: variant.serialNumber || '',
+                batchNumber: variant.batchNumber || '',
+                expiryDate: variant.expiryDate || '',
+                warranty: variant.warranty || '',
+                notes: variant.notes || '',
+                processor: variant.processor || '',
+                cores: variant.cores ?? '',
+                ramSlot1: variant.ramSlot1 || '',
+                ramSlot2: variant.ramSlot2 || '',
+                ramSlot3: variant.ramSlot3 || '',
+                ramSlot4: variant.ramSlot4 || '',
+                storage: variant.storage || '',
+                storageUpgrade: formatImportBool(variant.storageUpgrade),
+                graphicsGpu: variant.graphicsGpu || '',
+                resolution: variant.resolution || '',
+                touchscreen: formatImportBool(variant.touchscreen),
+                webcam: formatImportBool(variant.webcam),
+                backlitKb: formatImportBool(variant.backlitKb),
+                fingerprint: formatImportBool(variant.fingerprint),
+                wifiStandard: variant.wifiStandard || '',
+                portType: variant.portType || '',
+                simNetwork: variant.simNetwork || '',
+                batteryHealth: variant.batteryHealth ?? '',
+                batteryCycles: variant.batteryCycles ?? '',
+                designCapacity: variant.designCapacity || '',
+                fullChargeCap: variant.fullChargeCap || '',
+                os: variant.os || '',
+                bodyAPhoto: variant.bodyAPhoto || '',
+                bodyBPhoto: variant.bodyBPhoto || '',
+                bodyCPhoto: variant.bodyCPhoto || '',
+                bodyDPhoto: variant.bodyDPhoto || '',
+                keyboardTest: variant.keyboardTest || '',
+                displayTest: variant.displayTest || '',
+                portsTest: variant.portsTest || '',
+                speakerTest: variant.speakerTest || '',
+                micTest: variant.micTest || '',
+                cameraTest: variant.cameraTest || '',
+                branchId: '',
+                branchStock: variant.branchStock ? JSON.stringify(variant.branchStock) : '',
+                qualityCheckpoints: variant.qualityCheckpoints ? JSON.stringify(variant.qualityCheckpoints) : '',
+                reorderPoint: variant.reorderPoint ?? '',
+                safetyStock: variant.safetyStock ?? '',
+                maxStock: variant.maxStock ?? '',
+                leadTimeInDays: variant.leadTimeInDays ?? '',
+                avgDailyUsage: variant.avgDailyUsage ?? '',
+                jitEnabled: formatImportBool(variant.jitEnabled),
+                lastRestockDate: formatImportDate(variant.lastRestockDate),
+                supplierLeadTime: variant.supplierLeadTime ?? '',
+                costPrice: variant.costPrice,
+                salePrice: variant.salePrice,
+                wholesalePrice: variant.wholesalePrice,
+                ecommercePrice: variant.ecommercePrice ?? '',
+                quantity: variant.quantity,
+                variantMarketingTitle: variant.marketingTitle || '',
+                variantMarketingDescription: variant.marketingDescription || '',
+                variantMarketingTags: variant.marketingTags?.join(';') || '',
+                variantSocialMediaCaption: variant.socialMediaCaption || ''
+            };
+
+            return PRODUCT_IMPORT_TEMPLATE_HEADERS.map((header) => escapeCsvCell(row[header] ?? '')).join(',');
+        };
+
+        const rows = productsToExport.flatMap(p => p.variants.map(v => buildImportTemplateRow(p, v)));
+        const csvContent = [PRODUCT_IMPORT_TEMPLATE_HEADERS.join(','), ...rows].join('\n');
         const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
         const link = document.createElement('a');
         link.href = URL.createObjectURL(blob);
@@ -2074,36 +2593,109 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
             }
             return str;
         };
-            
-        const headers = ['productId', 'productName', 'brand', 'model', 'category', 'supplier', 'description', 'specs', 'remark', 'salesType', 'condition', 'marketplaceTargets', 'variantId', 'variantName', 'sku', 'barcode', 'warranty', 'costPrice', 'salePrice', 'wholesalePrice', 'ecommercePrice', 'quantity'];
-        const rows = productsToExport.flatMap(p => 
-            p.variants.map(v => 
-                [
-                    p.id, 
-                    p.name, 
-                    p.brand, 
-                    p.model, 
-                    p.category, 
-                    p.supplier, 
-                    p.description, 
-                    p.specs, 
-                    p.remark, 
-                    p.salesType, 
-                    p.condition, 
-                    p.marketplaceTargets?.join(','), 
-                    v.id, 
-                    v.name, 
-                    v.sku, 
-                    v.barcode, 
-                    v.warranty, 
-                    v.costPrice, 
-                    v.salePrice, 
-                    v.wholesalePrice, 
-                    v.ecommercePrice, 
-                    v.quantity
-                ].map(escapeCsvCell).join(','))
-            );
-        const csvContent = [headers.join(','), ...rows].join('\n');
+
+        const formatImportBool = (value?: boolean) => value === undefined ? '' : value ? 'yes' : 'no';
+        const formatImportDate = (value?: string | Date | null) => {
+            if (!value) return '';
+            const date = value instanceof Date ? value : new Date(value);
+            return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+        };
+        const buildImportTemplateRow = (product: Product, variant: ProductVariant) => {
+            const row: Record<string, any> = {
+                productId: product.id,
+                productName: product.name,
+                brand: product.brand,
+                model: product.model,
+                category: product.category,
+                supplier: product.supplier,
+                date: product.date || '',
+                customerId: product.customerId || '',
+                description: product.description,
+                specs: product.specs || '',
+                remark: product.remark || '',
+                images: '',
+                salesType: product.salesType || '',
+                condition: product.condition || '',
+                marketplaceTargets: product.marketplaceTargets?.join(';') || '',
+                marketingTitle: product.marketingContent?.title || '',
+                marketingDescription: product.marketingContent?.description || '',
+                marketingTags: '',
+                socialMediaCaption: product.marketingContent?.socialMediaPost || '',
+                productStatus: product.productStatus || '',
+                live: formatImportBool(product.live),
+                archived: formatImportBool(product.archived),
+                batteryCondition: product.batteryCondition || '',
+                canUpgradeRAM: formatImportBool(product.canUpgradeRAM),
+                canUpgradeSSD: formatImportBool(product.canUpgradeSSD),
+                variantId: variant.id,
+                variantName: variant.name,
+                sku: variant.sku || '',
+                barcode: variant.barcode || '',
+                rfidTag: variant.rfidTag || '',
+                serialNumber: variant.serialNumber || '',
+                batchNumber: variant.batchNumber || '',
+                expiryDate: variant.expiryDate || '',
+                warranty: variant.warranty || '',
+                notes: variant.notes || '',
+                processor: variant.processor || '',
+                cores: variant.cores ?? '',
+                ramSlot1: variant.ramSlot1 || '',
+                ramSlot2: variant.ramSlot2 || '',
+                ramSlot3: variant.ramSlot3 || '',
+                ramSlot4: variant.ramSlot4 || '',
+                storage: variant.storage || '',
+                storageUpgrade: formatImportBool(variant.storageUpgrade),
+                graphicsGpu: variant.graphicsGpu || '',
+                resolution: variant.resolution || '',
+                touchscreen: formatImportBool(variant.touchscreen),
+                webcam: formatImportBool(variant.webcam),
+                backlitKb: formatImportBool(variant.backlitKb),
+                fingerprint: formatImportBool(variant.fingerprint),
+                wifiStandard: variant.wifiStandard || '',
+                portType: variant.portType || '',
+                simNetwork: variant.simNetwork || '',
+                batteryHealth: variant.batteryHealth ?? '',
+                batteryCycles: variant.batteryCycles ?? '',
+                designCapacity: variant.designCapacity || '',
+                fullChargeCap: variant.fullChargeCap || '',
+                os: variant.os || '',
+                bodyAPhoto: variant.bodyAPhoto || '',
+                bodyBPhoto: variant.bodyBPhoto || '',
+                bodyCPhoto: variant.bodyCPhoto || '',
+                bodyDPhoto: variant.bodyDPhoto || '',
+                keyboardTest: variant.keyboardTest || '',
+                displayTest: variant.displayTest || '',
+                portsTest: variant.portsTest || '',
+                speakerTest: variant.speakerTest || '',
+                micTest: variant.micTest || '',
+                cameraTest: variant.cameraTest || '',
+                branchId: '',
+                branchStock: variant.branchStock ? JSON.stringify(variant.branchStock) : '',
+                qualityCheckpoints: variant.qualityCheckpoints ? JSON.stringify(variant.qualityCheckpoints) : '',
+                reorderPoint: variant.reorderPoint ?? '',
+                safetyStock: variant.safetyStock ?? '',
+                maxStock: variant.maxStock ?? '',
+                leadTimeInDays: variant.leadTimeInDays ?? '',
+                avgDailyUsage: variant.avgDailyUsage ?? '',
+                jitEnabled: formatImportBool(variant.jitEnabled),
+                lastRestockDate: formatImportDate(variant.lastRestockDate),
+                supplierLeadTime: variant.supplierLeadTime ?? '',
+                costPrice: variant.costPrice,
+                salePrice: variant.salePrice,
+                wholesalePrice: variant.wholesalePrice,
+                ecommercePrice: variant.ecommercePrice ?? '',
+                quantity: variant.quantity,
+                variantMarketingTitle: variant.marketingTitle || '',
+                variantMarketingDescription: variant.marketingDescription || '',
+                variantMarketingTags: variant.marketingTags?.join(';') || '',
+                variantSocialMediaCaption: variant.socialMediaCaption || ''
+            };
+
+            return PRODUCT_IMPORT_TEMPLATE_HEADERS.map((header) => escapeCsvCell(row[header] ?? '')).join(',');
+        };
+
+        const rows = productsToExport.flatMap(p => p.variants.map(v => buildImportTemplateRow(p, v)));
+        const csvContent = [PRODUCT_IMPORT_TEMPLATE_HEADERS.join(','), ...rows].join('\n');
         const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
         const link = document.createElement('a');
         link.href = URL.createObjectURL(blob);
@@ -2111,35 +2703,424 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
         link.click();
     };
 
+    const handleDownloadImportTemplate = async () => {
+        try {
+            toast.loading('Preparing import template...', { id: 'product-import-template' });
+            const branchImportOptions = (store.branches || [])
+                .map((branch) => ({
+                    id: branch.id?.trim() || '',
+                    name: branch.name?.trim() || branch.id?.trim() || 'Unnamed Branch'
+                }))
+                .filter((branch, index, all) => branch.id && all.findIndex((candidate) => candidate.id === branch.id) === index);
+
+            const excelJsModule = await import('exceljs');
+            const ExcelJS = excelJsModule.default ?? excelJsModule;
+            const workbook = new ExcelJS.Workbook();
+            workbook.creator = 'JM505 ERP';
+            workbook.lastModifiedBy = 'JM505 ERP';
+            workbook.created = new Date();
+            workbook.modified = new Date();
+
+            const templateSheet = workbook.addWorksheet('Import Template', {
+                views: [{ state: 'frozen', ySplit: 3 }]
+            });
+            const guideSheet = workbook.addWorksheet('Guide', {
+                views: [{ state: 'frozen', ySplit: 2 }]
+            });
+            const groupedSections = PRODUCT_IMPORT_TEMPLATE_COLUMNS.reduce<Record<string, typeof PRODUCT_IMPORT_TEMPLATE_COLUMNS>>((acc, column) => {
+                if (!acc[column.section]) {
+                    acc[column.section] = [];
+                }
+                acc[column.section].push(column);
+                return acc;
+            }, {});
+
+            templateSheet.mergeCells(1, 1, 1, PRODUCT_IMPORT_TEMPLATE_COLUMNS.length);
+            const titleCell = templateSheet.getCell(1, 1);
+            titleCell.value = 'JM505 Product Import Template';
+            titleCell.font = { size: 16, bold: true, color: { argb: 'FFFFFFFF' } };
+            titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
+            titleCell.fill = {
+                type: 'gradient',
+                gradient: 'angle',
+                degree: 0,
+                stops: [
+                    { position: 0, color: { argb: 'FF0F172A' } },
+                    { position: 1, color: { argb: 'FF1D4ED8' } }
+                ]
+            };
+            templateSheet.getRow(1).height = 24;
+
+            PRODUCT_IMPORT_TEMPLATE_COLUMNS.forEach((column, index) => {
+                const cell = templateSheet.getCell(2, index + 1);
+                cell.value = column.section;
+                cell.font = { bold: true, color: { argb: 'FF0F172A' } };
+                cell.alignment = { horizontal: 'center', vertical: 'middle' };
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+                cell.border = {
+                    top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+                    left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+                    bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+                    right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+                };
+            });
+
+            PRODUCT_IMPORT_TEMPLATE_COLUMNS.forEach((column, index) => {
+                const headerCell = templateSheet.getCell(3, index + 1);
+                headerCell.value = column.label;
+                headerCell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+                headerCell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+                headerCell.fill = {
+                    type: 'pattern',
+                    pattern: 'solid',
+                    fgColor: { argb: column.required ? 'FF0F766E' : 'FF334155' }
+                };
+                headerCell.border = {
+                    top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+                    left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+                    bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+                    right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+                };
+                templateSheet.getColumn(index + 1).width = column.width ?? 18;
+            });
+            templateSheet.getRow(3).height = 30;
+
+            const sampleRow = PRODUCT_IMPORT_TEMPLATE_COLUMNS.map((column) => column.example ?? '');
+            const sample = templateSheet.addRow(sampleRow);
+            sample.height = 40;
+            sample.eachCell((cell) => {
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+                cell.font = { color: { argb: 'FF334155' }, italic: true };
+                cell.alignment = { vertical: 'top', wrapText: true };
+                cell.border = {
+                    top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                    left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                    bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                    right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
+                };
+            });
+
+            const sample2 = templateSheet.addRow([
+                'P-DELL-7420',
+                'Dell Latitude 7420',
+                'Dell',
+                'Latitude 7420',
+                'Laptop',
+                'Trade-In',
+                '2026-03-25',
+                '',
+                'Business ultrabook with Intel 11th Gen CPU.',
+                'Core i5, 16GB RAM, 256GB SSD',
+                'Cosmetic grade A-',
+                '',
+                'Both',
+                'Used',
+                'Shopee;Lazada',
+                'Slim Dell business laptop',
+                'Professional ultrabook ready for office users.',
+                'dell;ultrabook;business',
+                'Fresh ready stock',
+                'Ready',
+                'yes',
+                'no',
+                '82%',
+                'yes',
+                'yes',
+                'V-DELL-7420-I5',
+                'Core i5 / 16GB / 256GB',
+                'DEL-7420-I5-16-256',
+                '8851204500099',
+                'RFID-7420-01',
+                '',
+                'BATCH-26-03',
+                '',
+                '30 Days',
+                'Office-ready stock',
+                'Intel Core i5-1145G7',
+                '4',
+                '8GB DDR4',
+                '8GB DDR4',
+                '',
+                '',
+                '256GB NVMe SSD',
+                'yes',
+                'Intel Iris Xe',
+                '1920x1080',
+                'no',
+                'yes',
+                'yes',
+                'yes',
+                'Wi-Fi 6',
+                'USB-C, USB-A, HDMI',
+                '',
+                '82',
+                '210',
+                '63Wh',
+                '52Wh',
+                'Windows 11 Pro',
+                '',
+                '',
+                '',
+                '',
+                'pass',
+                'pass',
+                'pass',
+                'pass',
+                'pass',
+                'pass',
+                'MAIN',
+                '{"branch-main":1}',
+                '[{"id":"qc-key","name":"Keyboard","required":true,"completed":true}]',
+                '1',
+                '1',
+                '4',
+                '5',
+                '0.2',
+                'no',
+                '2026-03-20',
+                '5',
+                '410',
+                '559',
+                '525',
+                '579',
+                '1',
+                'Dell Latitude 7420 Ready Stock',
+                'Balanced spec for office users and students.',
+                'dell latitude;16gb ram;ready stock',
+                'Clean unit, fully tested'
+            ]);
+            sample2.height = 42;
+            sample2.eachCell((cell) => {
+                cell.alignment = { vertical: 'top', wrapText: true };
+                cell.border = {
+                    top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                    left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                    bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                    right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
+                };
+            });
+
+            for (let row = 5; row <= 200; row += 1) {
+                PRODUCT_IMPORT_TEMPLATE_COLUMNS.forEach((column, columnIndex) => {
+                    const cell = templateSheet.getCell(row, columnIndex + 1);
+                    cell.alignment = { vertical: 'top', wrapText: true };
+                    cell.border = {
+                        top: { style: 'thin', color: { argb: 'FFF1F5F9' } },
+                        left: { style: 'thin', color: { argb: 'FFF1F5F9' } },
+                        bottom: { style: 'thin', color: { argb: 'FFF1F5F9' } },
+                        right: { style: 'thin', color: { argb: 'FFF1F5F9' } }
+                    };
+                    if (row % 2 === 0) {
+                        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCFDFE' } };
+                    }
+                });
+            }
+
+            guideSheet.columns = [
+                { width: 24 },
+                { width: 90 }
+            ];
+            guideSheet.mergeCells('A1:B1');
+            guideSheet.getCell('A1').value = 'How To Use This Template';
+            guideSheet.getCell('A1').font = { size: 16, bold: true, color: { argb: 'FFFFFFFF' } };
+            guideSheet.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
+            guideSheet.getCell('A1').alignment = { vertical: 'middle', horizontal: 'left' };
+            guideSheet.getRow(1).height = 24;
+
+            const guideRows: Array<[string, string]> = [
+                ['What to fill', 'Use the "Import Template" sheet for actual import rows. The first sample row shows formatting and the second sample row shows a more complete example.'],
+                ['Required fields', PRODUCT_IMPORT_TEMPLATE_COLUMNS.filter((column) => column.required).map((column) => column.key).join(', ')],
+                ['No duplicate columns', `This template only includes the official parser fields and excludes duplicate convenience columns such as ${['price', 'qty'].join(', ')}.`],
+                ['Delete sample rows', 'Before importing, delete the example product rows under the headers or fully replace them with your real data. If you leave them there, they will be imported as real inventory.'],
+                ['Blank productId for new products', 'If productId is blank, the system creates a new product profile and auto-generates a new product ID. This is correct for brand new models not yet in inventory.'],
+                ['Blank productId for existing products', 'Do not leave productId blank if the product already exists in inventory and you want to add to the same profile. A blank productId creates a new generated ID, which can create a duplicate product record.'],
+                ['How to add into an existing product', 'To import more stock into an existing product profile, use that product’s current productId. Export inventory first if needed, copy the productId, then import using that same ID.'],
+                ['How variant matching works', 'If you want rows to land in an existing variant/spec group, use the correct variantId too. Same productId with different variantId creates another variant under that product.'],
+                ['Same model on multiple rows', 'Rows with the same productId and same product-level details are intended to stay under the same product profile. Use this when importing many pieces of the same model.'],
+                ['Bulk quantity in one row', 'If you are importing generic stock only, you can use one row with quantity greater than 1 and leave serialNumber blank. This records correct stock quantity, but does not create one tracked device record per piece.'],
+                ['One row = one device', 'If each physical unit should be tracked separately, use one row per device, set quantity to 1, and fill serialNumber. This gives the best per-device tracking.'],
+                ['Serial-number rule', 'If serialNumber is filled, the importer forces quantity to 1 and creates a tracked individual item automatically.'],
+                ['Device-level identity', 'For one-row-per-device imports, keep the same productId and variantId for the same model/spec group, but use a unique serialNumber for each piece. The system stores them under one product/variant while tracking each unit separately.'],
+                ['Same model, different specs', 'Use the same productId but different variantId values when the model is the same but specs differ, such as 8GB/256GB versus 16GB/512GB.'],
+                ['Safe import pattern', 'Best practice: new model = blank productId on first import only. Existing model = always reuse the existing productId. Existing spec group = reuse variantId. Unique physical device = one row with quantity 1 and serialNumber filled.'],
+                ['List separators', 'Use semicolons for list-style fields such as images, marketplaceTargets, marketingTags, and variantMarketingTags. Commas also work in many list fields, but semicolons are safer for spreadsheet editing.'],
+                ['Branch ID usage', 'Use Branch ID when a row’s Quantity should belong to one specific branch. Branch IDs are listed in the Branch Reference section below and come from Settings > Branches.'],
+                ['JSON fields', 'branchStock and qualityCheckpoints accept JSON. Keep valid JSON formatting, including double quotes around keys and string values.'],
+                ['Allowed values', 'The guide below lists approved values for fields like salesType, condition, productStatus, yes/no flags, and QC test statuses.'],
+                ['Dates', 'Use YYYY-MM-DD for date-like columns such as Intake Date and Last Restock Date.'],
+                ['One row per variant', 'Each row represents one product variant. Reuse the same product details across rows when a product has multiple variants.'],
+                ['Do not rename headers', 'Keep the header row exactly as downloaded. The importer reads these exact field names. Changing header text can break the import.'],
+                ['Do not add random columns', 'Extra unofficial columns are ignored by the official parser and can confuse spreadsheet users. Keep imports inside the provided field set.'],
+                ['Branch stock rule', 'If you use branchStock JSON, make sure the quantities make sense with quantity. If both Branch ID and branchStock JSON are filled, branchStock JSON wins.'],
+                ['Quality checkpoint rule', 'qualityCheckpoints must be valid JSON objects. If the JSON is invalid, that field is ignored and a warning is produced.'],
+                ['Import path', 'After editing, upload the file directly in Inventory > Import CSV. The importer now accepts both the downloaded .xlsx template and CSV exports.']
+            ];
+
+            guideRows.forEach(([topic, detail], index) => {
+                const row = guideSheet.addRow([topic, detail]);
+                row.height = 24;
+                row.eachCell((cell, colNumber) => {
+                    cell.alignment = { vertical: 'top', wrapText: true };
+                    cell.border = {
+                        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
+                    };
+                    if (index % 2 === 0) {
+                        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+                    }
+                    if (colNumber === 1) {
+                        cell.font = { bold: true, color: { argb: 'FF0F172A' } };
+                    }
+                });
+            });
+
+            const branchReferenceStartRow = guideSheet.rowCount + 2;
+            guideSheet.mergeCells(`A${branchReferenceStartRow}:B${branchReferenceStartRow}`);
+            guideSheet.getCell(`A${branchReferenceStartRow}`).value = 'Branch Reference';
+            guideSheet.getCell(`A${branchReferenceStartRow}`).font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+            guideSheet.getCell(`A${branchReferenceStartRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1D4ED8' } };
+            guideSheet.getCell(`A${branchReferenceStartRow}`).alignment = { vertical: 'middle', horizontal: 'left' };
+
+            const branchHeaderRow = branchReferenceStartRow + 1;
+            guideSheet.getCell(`A${branchHeaderRow}`).value = 'Branch ID';
+            guideSheet.getCell(`B${branchHeaderRow}`).value = 'Branch Name';
+            [guideSheet.getCell(`A${branchHeaderRow}`), guideSheet.getCell(`B${branchHeaderRow}`)].forEach((cell) => {
+                cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+                cell.alignment = { vertical: 'middle', horizontal: 'center' };
+            });
+
+            const branchRows = branchImportOptions.length
+                ? branchImportOptions
+                : [{ id: 'MAIN', name: 'Main Store' }];
+
+            branchRows.forEach((branch, index) => {
+                const rowNumber = branchHeaderRow + 1 + index;
+                guideSheet.getCell(`A${rowNumber}`).value = branch.id;
+                guideSheet.getCell(`B${rowNumber}`).value = branch.name;
+                [guideSheet.getCell(`A${rowNumber}`), guideSheet.getCell(`B${rowNumber}`)].forEach((cell, cellIndex) => {
+                    cell.alignment = { vertical: 'top', wrapText: true };
+                    cell.border = {
+                        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
+                    };
+                    if (index % 2 === 0) {
+                        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCFDFE' } };
+                    }
+                    if (cellIndex === 0) {
+                        cell.font = { bold: true, color: { argb: 'FF0F172A' } };
+                    }
+                });
+            });
+
+            const fieldGuideStartRow = guideSheet.rowCount + 2;
+            guideSheet.getCell(`A${fieldGuideStartRow}`).value = 'Field';
+            guideSheet.getCell(`B${fieldGuideStartRow}`).value = 'Description / Example';
+            [guideSheet.getCell(`A${fieldGuideStartRow}`), guideSheet.getCell(`B${fieldGuideStartRow}`)].forEach((cell) => {
+                cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+                cell.alignment = { vertical: 'middle', horizontal: 'center' };
+            });
+
+            PRODUCT_IMPORT_TEMPLATE_COLUMNS.forEach((column, index) => {
+                const rowNumber = fieldGuideStartRow + 1 + index;
+                guideSheet.getCell(`A${rowNumber}`).value = column.key;
+                const allowedValues = column.validation?.type === 'list' ? ` Allowed values: ${column.validation.values.join(', ')}.` : '';
+                guideSheet.getCell(`B${rowNumber}`).value = `${column.hint}${allowedValues}${column.example ? ` Example: ${column.example}` : ''}`;
+                [guideSheet.getCell(`A${rowNumber}`), guideSheet.getCell(`B${rowNumber}`)].forEach((cell, cellIndex) => {
+                    cell.alignment = { vertical: 'top', wrapText: true };
+                    cell.border = {
+                        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        right: { style: 'thin', color: { argb: 'FFE2E8F0' } }
+                    };
+                    if (index % 2 === 0) {
+                        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFCFDFE' } };
+                    }
+                    if (cellIndex === 0) {
+                        cell.font = { bold: column.required, color: { argb: column.required ? 'FF0F766E' : 'FF334155' } };
+                    }
+                });
+            });
+
+            const buffer = await workbook.xlsx.writeBuffer();
+            const blob = new Blob([buffer], {
+                type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `product_import_template_${new Date().toISOString().slice(0, 10)}.xlsx`;
+            link.click();
+            URL.revokeObjectURL(url);
+
+            toast.success(`Template ready with ${PRODUCT_IMPORT_TEMPLATE_HEADERS.length} official fields.`, {
+                id: 'product-import-template'
+            });
+        } catch (error) {
+            console.error('Template download error:', error);
+            toast.error('Failed to generate import template.', { id: 'product-import-template' });
+        }
+    };
+
     const handleFileImport = (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
         if (!file) return;
 
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            const text = e.target?.result as string;
-            const { products: importedProducts, warnings } = parseProductsFromImportCsv(text, { mode: 'products' });
-
-            if (!importedProducts.length) {
-                toast.error(warnings[0] || 'No rows imported.');
-                return;
-            }
-
-            if (warnings.length) {
-                console.warn('Product import warnings:', warnings);
-            }
-
+        (async () => {
             try {
+                const { parseProductsFromImportCsv, parseProductsFromImportTable } = await import('../utils/productImport');
+                const lowerName = file.name.toLowerCase();
+                const isExcelFile =
+                    lowerName.endsWith('.xlsx') ||
+                    file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+                const importResult = isExcelFile
+                    ? parseProductsFromImportTable(await readImportTableFromXlsx(file), {
+                        mode: 'products',
+                        validBranchIds: (store.branches || []).map((branch) => branch.id).filter(Boolean),
+                        requireExplicitBranchAssignment: currentBranchId === 'all'
+                    })
+                    : parseProductsFromImportCsv(await file.text(), {
+                        mode: 'products',
+                        validBranchIds: (store.branches || []).map((branch) => branch.id).filter(Boolean),
+                        requireExplicitBranchAssignment: currentBranchId === 'all'
+                    });
+
+                const { products: importedProducts, warnings } = importResult;
+
+                if (!importedProducts.length) {
+                    toast.error(warnings[0] || 'No rows imported.');
+                    return;
+                }
+
+                if (warnings.length) {
+                    console.warn('Product import warnings:', warnings);
+                }
+
                 await importProducts(importedProducts);
-                toast.success(`Imported ${importedProducts.length} product(s).`);
+                if (warnings.length) {
+                    setImportReport({
+                        fileName: file.name,
+                        importedCount: importedProducts.length,
+                        warnings
+                    });
+                    toast.success(`Imported ${importedProducts.length} product(s) with ${warnings.length} warning(s).`);
+                } else {
+                    toast.success(`Imported ${importedProducts.length} product(s).`);
+                }
             } catch (error) {
                 console.error('Import Error:', error);
                 toast.error(error instanceof Error ? error.message : 'Failed to import products.');
+            } finally {
+                event.target.value = '';
             }
-        };
-
-        reader.readAsText(file);
-        event.target.value = '';
+        })();
     };
 
     const clearFilters = () => {
@@ -2155,6 +3136,19 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
         setDateRange({ start: '', end: '' });
         setSortConfig({ key: 'name', direction: 'asc' });
     };
+    const activeFilterCount =
+        (searchTerm.trim() ? 1 : 0) +
+        (categoryFilter !== 'all' ? 1 : 0) +
+        (stockFilter !== 'all' ? 1 : 0) +
+        (supplierFilter !== 'all' ? 1 : 0) +
+        (minPrice !== '' ? 1 : 0) +
+        (maxPrice !== '' ? 1 : 0) +
+        (conditionFilter !== 'all' ? 1 : 0) +
+        (marketplaceFilter !== 'all' ? 1 : 0) +
+        (salesTypeFilter !== 'all' ? 1 : 0) +
+        (dateRange.start ? 1 : 0) +
+        (dateRange.end ? 1 : 0) +
+        ((sortConfig?.key !== 'name' || sortConfig?.direction !== 'asc') ? 1 : 0);
 
     const handleGeneratePriceTags = (productIds: string[]) => {
         // Get selected products
@@ -2263,9 +3257,19 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     if (isLoadingProducts) {
         return (
             <div className="space-y-6">
-                <div className="bg-white dark:bg-slate-800 p-8 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-                    <p className="text-slate-600 dark:text-slate-400">Loading products...</p>
+                <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
+                    <div className="animate-pulse space-y-4">
+                        <div className="flex items-center justify-between gap-4">
+                            <div className="h-8 w-56 rounded-lg bg-slate-200 dark:bg-slate-700" />
+                            <div className="h-8 w-32 rounded-lg bg-slate-200 dark:bg-slate-700" />
+                        </div>
+                        <div className="grid grid-cols-1 gap-3">
+                            {[...Array(6)].map((_, index) => (
+                                <div key={index} className="h-16 rounded-xl bg-slate-100 dark:bg-slate-700/60" />
+                            ))}
+                        </div>
+                    </div>
+                    <p className="mt-4 text-center text-slate-600 dark:text-slate-400">Preparing inventory...</p>
                 </div>
             </div>
         );
@@ -2297,7 +3301,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         id: 'export-selected',
                         label: selectedProductIds.size > 0 ? `Export ${selectedProductIds.size} Selected` : 'Export CSV',
                         icon: (
-                            <Icon name="download" size={16} />
+                            <Icon name="download" size={13} />
                         ),
                         style: 'secondary',
                         onClick: handleDownloadCSV
@@ -2306,7 +3310,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         id: 'export-filtered',
                         label: `Export Filtered (${filteredProducts.length})`,
                         icon: (
-                            <Icon name="file-text" size={16} />
+                            <Icon name="file-text" size={13} />
                         ),
                         style: 'secondary',
                         onClick: handleExportFiltered
@@ -2316,21 +3320,16 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             id: 'template',
                             label: 'Template',
                             icon: (
-<Icon name="file-text" size={16} />
+<Icon name="file-text" size={13} />
                             ),
                             style: 'secondary',
-                            onClick: () => {
-                                const link = document.createElement('a');
-                                link.href = '/templates/product_import_template.csv';
-                                link.download = 'product_import_template.csv';
-                                link.click();
-                            }
+                            onClick: handleDownloadImportTemplate
                         },
                         {
                             id: 'import-csv',
                             label: 'Import CSV',
                             icon: (
-<Icon name="upload" size={16} />
+<Icon name="upload" size={13} />
                             ),
                             style: 'secondary',
                             onClick: () => {
@@ -2341,7 +3340,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             id: 'add-product',
                             label: 'Add Product',
                             icon: (
-<Icon name="plus" size={16} />
+<Icon name="plus" size={13} />
                             ),
                             style: 'primary',
                             onClick: openAddModal
@@ -2350,7 +3349,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             id: 'transfer-stock',
                             label: 'Transfer Stock',
                             icon: (
-<Icon name="arrow-right" size={16} />
+<Icon name="arrow-right" size={13} />
                             ),
                             style: 'secondary',
                             onClick: () => setIsStockTransferModalOpen(true)
@@ -2359,7 +3358,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             id: 'scan',
                             label: 'Scan',
                             icon: (
-                                <Icon name="scan" size={16} />
+                                <Icon name="scan" size={13} />
                             ),
                             style: 'secondary',
                             onClick: handleMobileScan
@@ -2368,7 +3367,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             id: 'bluetooth',
                             label: 'Bluetooth',
                             icon: (
-                                <Icon name="bluetooth" size={16} />
+                                <Icon name="bluetooth" size={13} />
                             ),
                             style: 'secondary',
                             onClick: handleBluetoothConnect
@@ -2377,7 +3376,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             id: 'purchase-order',
                             label: 'Purchase Order',
                             icon: (
-                                <Icon name="file-text" size={16} />
+                                <Icon name="file-text" size={13} />
                             ),
                             style: 'secondary',
                             onClick: () => setIsPurchaseOrderModalOpen(true)
@@ -2387,91 +3386,71 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 className="flex flex-wrap justify-end items-center gap-4"
             />
             {canEdit && (
-                <input type="file" id="csv-import" accept=".csv" onChange={handleFileImport} className="hidden" />
-            )}
+                <input type="file" id="csv-import" accept=".csv,.xlsx" onChange={handleFileImport} className="hidden" />
+              )}
 
             {/* Advanced Search & Filter Bar */}
-            <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <div className="flex justify-between items-center mb-4 border-b border-slate-100 dark:border-slate-700 pb-2">
-                    <h3 className="font-bold text-slate-700 dark:text-slate-300 text-sm uppercase tracking-wider">Filter Inventory</h3>
-                    <button onClick={clearFilters} className="text-xs text-indigo-600 hover:underline">Reset Filters</button>
-                </div>
-
-                <div className="flex flex-col gap-4">
-                    {/* Row 1: Search */}
-                    <div className="w-full">
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Search</label>
-                        <input type="text" placeholder="Search Name, SKU, Brand, ID..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} className="input-field w-full" />
-                    </div>
-
-                    {/* Row 2: Filters Grid */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4">
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Category</label>
-                            <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} className="input-field w-full">
-                                <option value="all">All Categories</option>
-                                {productCategories.map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
-                        </div>
-
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Supplier</label>
-                            <select value={supplierFilter} onChange={e => setSupplierFilter(e.target.value)} className="input-field w-full">
+            <InventoryCatalogFilters
+                title="Filter Inventory"
+                subtitle="Use one compact surface for product lookup, stock health, merchandising, and date or price narrowing."
+                resultCount={filteredProducts.length}
+                onReset={clearFilters}
+                activeFilterCount={activeFilterCount}
+                searchTerm={searchTerm}
+                onSearchTermChange={setSearchTerm}
+                searchPlaceholder="Search Name, SKU, Brand, ID..."
+                categoryFilter={categoryFilter}
+                onCategoryFilterChange={setCategoryFilter}
+                categoryOptions={[
+                    { value: 'all', label: 'All Categories' },
+                    ...productCategories.map((category) => ({ value: category, label: category }))
+                ]}
+                stockFilter={stockFilter}
+                onStockFilterChange={setStockFilter}
+                stockOptions={[
+                    { value: 'all', label: 'All Statuses' },
+                    { value: 'in', label: 'In Stock' },
+                    { value: 'low', label: 'Low Stock' },
+                    { value: 'out', label: 'Out of Stock' }
+                ]}
+                salesTypeFilter={salesTypeFilter}
+                onSalesTypeFilterChange={setSalesTypeFilter}
+                sortValue={sortConfig ? `${sortConfig.key}-${sortConfig.direction}` : 'name-asc'}
+                onSortValueChange={(value) => {
+                    const [key, direction] = value.split('-');
+                    setSortConfig({ key, direction: direction as 'asc' | 'desc' });
+                }}
+                sortOptions={[
+                    { value: 'name-asc', label: 'Name (A-Z)' },
+                    { value: 'name-desc', label: 'Name (Z-A)' },
+                    { value: 'price-asc', label: 'Price (Low-High)' },
+                    { value: 'price-desc', label: 'Price (High-Low)' },
+                    { value: 'stock-asc', label: 'Stock (Low-High)' },
+                    { value: 'stock-desc', label: 'Stock (High-Low)' }
+                ]}
+                minPrice={minPrice}
+                onMinPriceChange={setMinPrice}
+                maxPrice={maxPrice}
+                onMaxPriceChange={setMaxPrice}
+                collapsible
+                defaultExpanded={false}
+                extraFields={(
+                    <>
+                        <CompactFilterField label="Supplier">
+                            <CompactFilterSelect value={supplierFilter} onChange={e => setSupplierFilter(e.target.value)}>
                                 <option value="all">All Suppliers</option>
                                 {suppliers.map(s => <option key={s} value={s} className="capitalize">{s}</option>)}
-                            </select>
-                        </div>
-
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Stock Status</label>
-                            <select value={stockFilter} onChange={e => setStockFilter(e.target.value)} className="input-field w-full">
-                                <option value="all">All Statuses</option>
-                                <option value="in">In Stock</option>
-                                <option value="low">Low Stock</option>
-                                <option value="out">Out of Stock</option>
-                            </select>
-                        </div>
-
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Sort By</label>
-                            <select value={sortConfig ? `${sortConfig.key}-${sortConfig.direction}` : 'name-asc'} onChange={e => { const [key, direction] = e.target.value.split('-'); setSortConfig({ key, direction: direction as 'asc'|'desc' })}} className="input-field w-full">
-                                <option value="name-asc">Name (A-Z)</option>
-                                <option value="name-desc">Name (Z-A)</option>
-                                <option value="price-asc">Price (Low-High)</option>
-                                <option value="price-desc">Price (High-Low)</option>
-                                <option value="stock-asc">Stock (Low-High)</option>
-                                <option value="stock-desc">Stock (High-Low)</option>
-                            </select>
-                        </div>
-
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Min Price</label>
-                            <input type="number" placeholder="0" value={minPrice} onChange={e => setMinPrice(e.target.value)} className="input-field w-full" />
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Max Price</label>
-                            <input type="number" placeholder="∞" value={maxPrice} onChange={e => setMaxPrice(e.target.value)} className="input-field w-full" />
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Condition</label>
-                            <select value={conditionFilter} onChange={e => setConditionFilter(e.target.value)} className="input-field w-full">
+                            </CompactFilterSelect>
+                        </CompactFilterField>
+                        <CompactFilterField label="Condition">
+                            <CompactFilterSelect value={conditionFilter} onChange={e => setConditionFilter(e.target.value)}>
                                 <option value="all">All Conditions</option>
                                 <option value="New">New</option>
                                 <option value="Used">Used</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Sales Type</label>
-                            <select value={salesTypeFilter} onChange={e => setSalesTypeFilter(e.target.value)} className="input-field w-full">
-                                <option value="all">All Types</option>
-                                <option value="Retail">Retail</option>
-                                <option value="Wholesale">Wholesale</option>
-                                <option value="Both">Both</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Marketplace</label>
-                            <select value={marketplaceFilter} onChange={e => setMarketplaceFilter(e.target.value)} className="input-field w-full">
+                            </CompactFilterSelect>
+                        </CompactFilterField>
+                        <CompactFilterField label="Marketplace">
+                            <CompactFilterSelect value={marketplaceFilter} onChange={e => setMarketplaceFilter(e.target.value)}>
                                 <option value="all">All Marketplaces</option>
                                 <option value="any">Any Marketplace</option>
                                 <option value="Shopee-Laptops">Shopee-Laptops</option>
@@ -2486,304 +3465,303 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                 <option value="Amazon-JM505">Amazon-JM505</option>
                                 <option value="Ebay-Casterly">Ebay-Casterly</option>
                                 <option value="Amazon-Casterly">Amazon-Casterly</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Start Date</label>
-                            <input 
-                                type="date" 
-                                value={dateRange.start} 
-                                onChange={e => setDateRange(prev => ({ ...prev, start: e.target.value }))} 
-                                className="input-field w-full" 
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">End Date</label>
-                            <input 
-                                type="date" 
-                                value={dateRange.end} 
-                                onChange={e => setDateRange(prev => ({ ...prev, end: e.target.value }))} 
-                                className="input-field w-full" 
-                            />
-                        </div>
-                    </div>
-                </div>
+                            </CompactFilterSelect>
+                        </CompactFilterField>
+                        <CompactFilterField label="Start Date">
+                            <CompactFilterInput type="date" value={dateRange.start} onChange={e => setDateRange(prev => ({ ...prev, start: e.target.value }))} />
+                        </CompactFilterField>
+                        <CompactFilterField label="End Date">
+                            <CompactFilterInput type="date" value={dateRange.end} onChange={e => setDateRange(prev => ({ ...prev, end: e.target.value }))} />
+                        </CompactFilterField>
+                    </>
+                )}
+            />
 
                  {canEdit && selectedProductIds.size > 0 && (
                     <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-700 flex flex-wrap justify-between items-center gap-3">
                         <span className="font-medium text-slate-700 dark:text-slate-200 text-sm">{selectedProductIds.size} items selected</span>
                         <div className="flex flex-wrap gap-2">
-                            <Button onClick={() => setIsBatchStockModalOpen(true)} type="primary" className="flex items-center gap-2">
-                                <span className="font-bold">+ / -</span> Batch Stock
-                            </Button>
-                            <Button onClick={() => setIsBulkEditModalOpen(true)} type="default" danger={false} style={{ backgroundColor: '#f59e0b', borderColor: '#f59e0b', color: 'white' }}>
-                                Bulk Edit Info
-                            </Button>
-                            <Button onClick={() => setIsBulkPriceUpdateModalOpen(true)} type="default" danger={false} style={{ backgroundColor: '#10b981', borderColor: '#10b981', color: 'white' }}>
-                                Bulk Price Update
-                            </Button>
-                            <Button onClick={() => handleGeneratePriceTags(Array.from(selectedProductIds))} type="default" className="flex items-center gap-1">
-                                <Icon name="tag" size={16} />
-                                Price Tags
-                            </Button>
-                            <Button onClick={() => handleGenerateQRCodes(Array.from(selectedProductIds))} type="default" className="flex items-center gap-1">
-                                <Icon name="grid-3x3" size={16} />
-                                QR Codes
-                            </Button>
-                            <Button onClick={() => handleBulkArchive()} type="default" danger>
-                                Archive Selected
-                            </Button>
+                            <InventoryIconButton label="Batch Stock" onClick={() => setIsBatchStockModalOpen(true)} type="primary">
+                                <Icon name="plus" size={13} />
+                            </InventoryIconButton>
+                            <InventoryIconButton label="Bulk Edit Info" onClick={() => setIsBulkEditModalOpen(true)} style={{ backgroundColor: '#f59e0b', borderColor: '#f59e0b', color: 'white' }}>
+                                <Icon name="edit" size={13} />
+                            </InventoryIconButton>
+                            <InventoryIconButton label="Bulk Price Update" onClick={() => setIsBulkPriceUpdateModalOpen(true)} style={{ backgroundColor: '#10b981', borderColor: '#10b981', color: 'white' }}>
+                                <Icon name="currency-dollar" size={13} />
+                            </InventoryIconButton>
+                            <InventoryIconButton label="Price Tags" onClick={() => handleGeneratePriceTags(Array.from(selectedProductIds))}>
+                                <Icon name="tag" size={13} />
+                            </InventoryIconButton>
+                            <InventoryIconButton label="QR Codes" onClick={() => handleGenerateQRCodes(Array.from(selectedProductIds))}>
+                                <Icon name="grid-3x3" size={13} />
+                            </InventoryIconButton>
+                            <InventoryIconButton label="Archive Selected" onClick={() => handleBulkArchive()} danger>
+                                <Icon name="archive" size={13} />
+                            </InventoryIconButton>
                         </div>
                     </div>
                 )}
-            </div>
 
-            <Table
-                size="small"
-                rowSelection={canEdit ? {
-                    selectedRowKeys: Array.from(selectedProductIds),
-                    onChange: (selectedRowKeys) => {
-                        setSelectedProductIds(new Set(selectedRowKeys as string[]));
-                    },
-                    onSelect: (record, selected) => {
-                        const product = record as Product;
-                        handleSelect(product.id);
-                    },
-                    onSelectAll: (selected, selectedRows, changeRows) => {
-                        if (selected) {
-                            setSelectedProductIds(new Set(sortedFilteredProducts ? sortedFilteredProducts.map(p => p.id) : []));
-                        } else {
-                            setSelectedProductIds(new Set());
+            <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
+                <div
+                    ref={productTableHeaderScrollRef}
+                    onScroll={(event) => {
+                        if (syncingProductTableScrollRef.current === 'table') {
+                            syncingProductTableScrollRef.current = null;
+                            return;
                         }
-                    }
-                } : undefined}
-                dataSource={(sortedFilteredProducts ? sortedFilteredProducts.filter(p => p?.id).slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage) : [])}
-                onChange={(pagination, filters, sorter, extra) => {
-                    // Handle sorting
-                    if (sorter) {
-                        const sortInfo = Array.isArray(sorter) ? sorter[0] : sorter;
-                        if (sortInfo.columnKey && sortInfo.order) {
-                            setSortConfig({
-                                key: sortInfo.columnKey as string,
-                                direction: sortInfo.order === 'ascend' ? 'asc' : 'desc'
-                            });
-                            // Reset to first page when sorting changes
-                            setCurrentPage(1);
-                        } else {
-                            // If no sorting, reset sortConfig to null
-                            setSortConfig(null);
+                        syncingProductTableScrollRef.current = 'header';
+                        if (productTableScrollRef.current) {
+                            productTableScrollRef.current.scrollLeft = event.currentTarget.scrollLeft;
                         }
-                    }
-                }}
-                columns={[
-                    {
-                        title: 'Image',
-                        dataIndex: 'images',
-                        key: 'image',
-                        render: (images: string[]) => (
-                            <div className="w-10 h-10 rounded bg-slate-100 dark:bg-slate-700 overflow-hidden flex items-center justify-center text-slate-400">
-                                {images && images.length > 0 ? (
-                                    <img src={images[0]} alt="" className="w-full h-full object-cover" loading="lazy" decoding="async" />
-                                ) : (
-                                    <Icon name="image" size={20} className="opacity-30" />
-                                )}
-                            </div>
-                        ),
-                        width: 80,
-                    },
-                    {
-                        title: 'ID',
-                        dataIndex: 'id',
-                        key: 'id',
-                        sorter: (a: Product, b: Product) => a.id.localeCompare(b.id),
-                        render: (id: string) => <span className="font-mono text-xs text-slate-500">{id}</span>,
-                        width: 120,
-                    },
-                    {
-                        title: 'Product',
-                        dataIndex: 'name',
-                        key: 'name',
-                        sorter: (a: Product, b: Product) => a.name.localeCompare(b.name),
-                        render: (name: string, record: Product) => (
-                            <button 
-                                onClick={() => handleViewProduct(record)} 
-                                className="text-indigo-600 hover:underline text-left font-medium"
-                            >
-                                {name}
-                            </button>
-                        ),
-                    },
-                    {
-                        title: 'Brand/Model',
-                        key: 'brand-model',
-                        render: (text: any, record: Product) => (
-                            <div className="text-slate-500 dark:text-slate-400 text-sm">
-                                <div>{record.brand || '-'}</div>
-                                <div className="text-xs">{record.model}</div>
-                            </div>
-                        ),
-                        sorter: (a: Product, b: Product) => (a.brand || '').localeCompare(b.brand || ''),
-                    },
-                    {
-                        title: 'Category',
-                        dataIndex: 'category',
-                        key: 'category',
-                        sorter: (a: Product, b: Product) => a.category.localeCompare(b.category),
-                    },
-                    {
-                        title: currentBranchId === 'all' ? 'Total Stock' : 'Branch Stock',
-                        key: 'stock',
-                        render: (text: any, record: Product) => {
-                            const totalStock = getBranchStock(record);
-                            const stockStatus = getProductStockStatus(record);
-                            return (
-                                <div className="text-center">
-                                    <span className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                                        stockStatus === 'out' ? 'bg-slate-100 text-slate-800 dark:bg-slate-600 dark:text-slate-200' :
-                                        stockStatus === 'low' ? 'bg-red-100 text-red-800 dark:bg-red-500/20 dark:text-red-300' :
-                                        'bg-green-100 text-green-800 dark:bg-green-500/20 dark:text-green-300'
-                                    }`}>
-                                        {totalStock}
-                                    </span>
-                                </div>
-                            );
-                        },
-                        sorter: (a: Product, b: Product) => getBranchStock(a) - getBranchStock(b),
-                        responsive: ['lg'],
-                    },
-                    {
-                        title: 'Variants',
-                        key: 'variants',
-                        render: (text: any, record: Product) => record.variants?.length || 0,
-                        sorter: (a: Product, b: Product) => (a.variants?.length || 0) - (b.variants?.length || 0),
-                        responsive: ['lg'],
-                    },
-                    {
-                        title: 'Actions',
-                        key: 'actions',
-                        render: (text: any, record: Product) => (
-                            canEdit ? (
-                                <div className="flex gap-2">
-                                    <Button 
-                                        type="primary" 
-                                        onClick={() => { 
-                                            setEditingProduct(record); 
-                                            setIsModalOpen(true); 
-                                        }}
-                                        size="small"
-                                    >
-                                        Edit
-                                    </Button>
-                                    <Button
-                                        size="small"
-                                        onClick={() => {
-                                            // Add first variant to print queue
-                                            if (record.variants && record.variants.length > 0) {
-                                                const variant = record.variants[0];
-                                                
-                                                // Extract RAM and Storage from specs if available
-                                                const specs = record.specs || '';
-                                                const ramMatch = specs.match(/RAM[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*RAM)/i);
-                                                const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
-                                                const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
-                                                
-                                                addToPrintQueue({
-                                                    productName: record.name,
-                                                    variantName: variant.name || 'Standard',
-                                                    barcode: variant.barcode || variant.sku || '',
-                                                    sku: variant.sku || variant.barcode || '',
-                                                    specs: record.specs || '',
-                                                    brand: record.brand || '',
-                                                    model: record.model || '',
-                                                    ram: ramMatch ? ramMatch[1].trim() : (record.canUpgradeRAM ? 'Upgradable' : ''),
-                                                    storage: storageMatch ? storageMatch[1].trim() : (record.canUpgradeSSD ? 'Upgradable' : ''),
-                                                    cpu: cpuMatch ? cpuMatch[1].trim() : '',
-                                                    condition: record.condition || '',
-                                                    price: variant.salePrice || 0
-                                                });
-                                                alert(`Added "${record.name}" to print queue`);
+                    }}
+                    className="overflow-x-auto border-b border-slate-200 bg-slate-50/80 dark:border-slate-700 dark:bg-slate-900/30"
+                    aria-label="Product list column scrollbar"
+                >
+                    <div style={{ width: `${productTableScrollWidth}px`, height: '1px' }} />
+                </div>
+                <div
+                    ref={productTableScrollRef}
+                    onScroll={(event) => {
+                        if (syncingProductTableScrollRef.current === 'header') {
+                            syncingProductTableScrollRef.current = null;
+                            return;
+                        }
+                        syncingProductTableScrollRef.current = 'table';
+                        if (productTableHeaderScrollRef.current) {
+                            productTableHeaderScrollRef.current.scrollLeft = event.currentTarget.scrollLeft;
+                        }
+                    }}
+                    className="overflow-x-auto"
+                >
+                <table className="w-full min-w-[1180px] text-left text-sm">
+                    <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600 dark:bg-slate-900/95 dark:text-slate-300">
+                        <tr>
+                            {canEdit && (
+                                <th className="px-3 py-2.5">
+                                    <input
+                                        type="checkbox"
+                                        checked={sortedFilteredProducts.length > 0 && selectedProductIds.size === sortedFilteredProducts.length}
+                                        onChange={() => {
+                                            if (selectedProductIds.size === sortedFilteredProducts.length) {
+                                                setSelectedProductIds(new Set());
                                             } else {
-                                                alert('No variants available for this product');
+                                                setSelectedProductIds(new Set(sortedFilteredProducts.map(p => p.id)));
                                             }
                                         }}
-                                        title="Add to Print Queue"
-                                    >
-                                        <Icon name="printer" size={14} />
-                                    </Button>
-                                    {/* Archive Button */}
-                                    {!record.archived && (
-                                        <Button
-                                            size="small"
-                                            danger
-                                            onClick={async () => {
-                                                if (window.confirm(`Archive "${record.name}"? This will set quantity to 0.`)) {
-                                                    // Set all variant quantities to 0
-                                                    const archivedVariants = record.variants.map(v => ({
-                                                        ...v,
-                                                        quantity: 0,
-                                                        branchStock: {}
-                                                    }));
-                                                    await updateProduct({
-                                                        ...record,
-                                                        variants: archivedVariants,
-                                                        archived: true
-                                                    });
-                                                }
-                                            }}
-                                            title="Archive Product"
-                                        >
-                                            <Icon name="archive" size={14} />
-                                        </Button>
+                                        className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                    />
+                                </th>
+                            )}
+                            <th className="px-3 py-2.5 font-semibold">Image</th>
+                            <th className="w-[220px] px-3 py-2.5 font-semibold">
+                                <button type="button" onClick={() => setSortConfig(sortConfig?.key === 'name' && sortConfig.direction === 'asc' ? { key: 'name', direction: 'desc' } : { key: 'name', direction: 'asc' })}>
+                                    Product {sortConfig?.key === 'name' ? (sortConfig.direction === 'asc' ? '↑' : '↓') : ''}
+                                </button>
+                            </th>
+                            <th className="px-3 py-2.5 font-semibold">
+                                <button type="button" onClick={() => setSortConfig(sortConfig?.key === 'brand' && sortConfig.direction === 'asc' ? { key: 'brand', direction: 'desc' } : { key: 'brand', direction: 'asc' })}>
+                                    Brand/Model {sortConfig?.key === 'brand' ? (sortConfig.direction === 'asc' ? '↑' : '↓') : ''}
+                                </button>
+                            </th>
+                            <th className="px-3 py-2.5 font-semibold">
+                                <button type="button" onClick={() => setSortConfig(sortConfig?.key === 'category' && sortConfig.direction === 'asc' ? { key: 'category', direction: 'desc' } : { key: 'category', direction: 'asc' })}>
+                                    Category {sortConfig?.key === 'category' ? (sortConfig.direction === 'asc' ? '↑' : '↓') : ''}
+                                </button>
+                            </th>
+                            <th className="px-3 py-2.5 text-center font-semibold">
+                                <button type="button" onClick={() => setSortConfig(sortConfig?.key === 'stock' && sortConfig.direction === 'asc' ? { key: 'stock', direction: 'desc' } : { key: 'stock', direction: 'asc' })}>
+                                    {currentBranchId === 'all' ? 'Total Stock' : 'Branch Stock'} {sortConfig?.key === 'stock' ? (sortConfig.direction === 'asc' ? '↑' : '↓') : ''}
+                                </button>
+                            </th>
+                            <th className="px-3 py-2.5 text-right font-semibold">Retail Price</th>
+                            <th className="px-3 py-2.5 text-right font-semibold">Wholesale Price</th>
+                            <th className="px-3 py-2.5 text-center font-semibold">Variants</th>
+                            <th className="px-3 py-2.5 font-semibold">Actions</th>
+                            <th className="px-3 py-2.5 font-semibold">Live</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {paginatedProducts.length > 0 ? visiblePaginatedProducts.map((record) => {
+                            const stockStatus = getProductStockStatus(record);
+                            return (
+                                  <tr
+                                      key={record.id}
+                                      className="border-t border-slate-200 dark:border-slate-700"
+                                      style={{ contentVisibility: 'auto', containIntrinsicSize: '68px' }}
+                                  >
+                                    {canEdit && (
+                                        <td className="px-3 py-2.5">
+                                            <input
+                                                type="checkbox"
+                                                checked={selectedProductIds.has(record.id)}
+                                                onChange={() => handleSelect(record.id)}
+                                                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                            />
+                                        </td>
                                     )}
-                                </div>
-                            ) : null
-                        ),
-                    },
-                    {
-                        title: 'Live',
-                        key: 'live',
-                        render: (text: any, record: Product) => (
-                            <Switch
-                                checked={record.live || false}
-                                onChange={async (checked) => {
-                                    console.log('=== INVENTORY LIVE TOGGLE DEBUG ===');
-                                    console.log('Toggling live status for product:', record.id);
-                                    console.log('Product name:', record.name);
-                                    console.log('Current live status:', record.live);
-                                    console.log('New live status will be:', checked);
-                                    console.log('Full product object:', {
-                                        id: record.id,
-                                        name: record.name,
-                                        live: record.live,
-                                        liveType: typeof record.live
-                                    });
-                                    
-                                    // Use the store's built-in toggle function which handles the update and sync
-                                    await store.toggleProductLiveStatus(record.id);
-                                    console.log('===============================');
-                                }}
-                            />
-                        ),
-                        responsive: ['md'],
-                    },
-                ]}
-                rowKey="id"
-                pagination={{
-                    current: currentPage,
-                    pageSize: itemsPerPage,
-                    total: sortedFilteredProducts.length,
-                    onChange: (page) => setCurrentPage(page),
-                    showSizeChanger: false,
-                    showQuickJumper: true,
-                    showTotal: (total, range) => `${range[0]}-${range[1]} of ${total} items`
-                }}
-                scroll={{ x: 1200 }}
-                locale={{
-                    emptyText: 'No products found. Try clearing filters.'
-                }}
-            />
+                                    <td className="px-3 py-2.5">
+                                        <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded bg-slate-100 text-slate-400 dark:bg-slate-700">
+                                            {record.images && record.images.length > 0 ? (
+                                                <img src={record.images[0]} alt="" className="h-full w-full object-cover" loading="lazy" decoding="async" />
+                                            ) : (
+                                                <Icon name="image" size={20} className="opacity-30" />
+                                            )}
+                                        </div>
+                                    </td>
+                                    <td className="w-[220px] max-w-[220px] px-3 py-2.5">
+                                        <button onClick={() => handleViewProduct(record)} className="block w-full truncate text-left font-medium text-slate-900 hover:underline dark:text-white" title={record.name}>
+                                            {record.name}
+                                        </button>
+                                    </td>
+                                    <td className="px-3 py-2.5 text-sm text-slate-500 dark:text-slate-400">
+                                        <div>{record.brand || '-'}</div>
+                                        <div className="text-xs">{record.model}</div>
+                                    </td>
+                                    <td className="px-3 py-2.5">{record.category}</td>
+                                    <td className="px-3 py-2.5 text-center">
+                                        <span className={`rounded-full px-2 py-1 text-xs font-semibold ${
+                                            stockStatus === 'out' ? 'bg-slate-100 text-slate-800 dark:bg-slate-600 dark:text-slate-200' :
+                                            stockStatus === 'low' ? 'bg-red-100 text-red-800 dark:bg-red-500/20 dark:text-red-300' :
+                                            'bg-green-100 text-green-800 dark:bg-green-500/20 dark:text-green-300'
+                                        }`}>
+                                            {getBranchStock(record)}
+                                        </span>
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right text-sm text-slate-700 dark:text-slate-200">
+                                        {getInventoryListPriceSummary(record, 'salePrice')}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right text-sm text-slate-700 dark:text-slate-200">
+                                        {getInventoryListPriceSummary(record, 'wholesalePrice')}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-center">{record.variants?.length || 0}</td>
+                                    <td className="px-3 py-2.5">
+                                        {canEdit ? (
+                                            <div className="flex flex-wrap gap-2">
+                                                <InventoryIconButton label="Edit Product" type="primary" size="small" onClick={() => { setEditingProduct(record); setIsModalOpen(true); }}>
+                                                    <Icon name="edit" size={12} />
+                                                </InventoryIconButton>
+                                                <InventoryIconButton
+                                                    label="Add to Print Queue"
+                                                    size="small"
+                                                    onClick={() => {
+                                                        if (record.variants && record.variants.length > 0) {
+                                                            const variant = record.variants[0];
+                                                            const specs = record.specs || '';
+                                                            const ramMatch = specs.match(/RAM[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*RAM)/i);
+                                                            const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
+                                                            const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
+
+                                                            addToPrintQueue({
+                                                                productName: record.name,
+                                                                variantName: variant.name || 'Standard',
+                                                                barcode: variant.barcode || variant.sku || '',
+                                                                sku: variant.sku || variant.barcode || '',
+                                                                specs: record.specs || '',
+                                                                brand: record.brand || '',
+                                                                model: record.model || '',
+                                                                ram: ramMatch ? ramMatch[1].trim() : (record.canUpgradeRAM ? 'Upgradable' : ''),
+                                                                storage: storageMatch ? storageMatch[1].trim() : (record.canUpgradeSSD ? 'Upgradable' : ''),
+                                                                cpu: cpuMatch ? cpuMatch[1].trim() : '',
+                                                                condition: record.condition || '',
+                                                                price: variant.salePrice || 0
+                                                            });
+                                                            alert(`Added "${record.name}" to print queue`);
+                                                        } else {
+                                                            alert('No variants available for this product');
+                                                        }
+                                                    }}
+                                                >
+                                                    <Icon name="printer" size={12} />
+                                                </InventoryIconButton>
+                                                {!record.archived && (
+                                                    <InventoryIconButton
+                                                        label="Archive Product"
+                                                        size="small"
+                                                        danger
+                                                        onClick={async () => {
+                                                            if (window.confirm(`Archive "${record.name}"? This will set quantity to 0.`)) {
+                                                                const archivedVariants = record.variants.map(v => ({
+                                                                    ...v,
+                                                                    quantity: 0,
+                                                                    branchStock: {}
+                                                                }));
+                                                                await updateProduct({
+                                                                    ...record,
+                                                                    variants: archivedVariants,
+                                                                    archived: true,
+                                                                    live: false
+                                                                });
+                                                            }
+                                                        }}
+                                                    >
+                                                        <Icon name="archive" size={12} />
+                                                    </InventoryIconButton>
+                                                )}
+                                            </div>
+                                        ) : null}
+                                    </td>
+                                    <td className="px-3 py-2.5">
+                                        <Switch
+                                            checked={record.live || false}
+                                            onChange={async () => {
+                                                console.log('=== INVENTORY LIVE TOGGLE DEBUG ===');
+                                                console.log('Toggling live status for product:', record.id);
+                                                console.log('Product name:', record.name);
+                                                console.log('Current live status:', record.live);
+                                                console.log('Full product object:', {
+                                                    id: record.id,
+                                                    name: record.name,
+                                                    live: record.live,
+                                                    liveType: typeof record.live
+                                                });
+                                                await store.toggleProductLiveStatus(record.id);
+                                                console.log('===============================');
+                                            }}
+                                        />
+                                    </td>
+                                </tr>
+                            );
+                        }) : (
+                            <tr>
+                                <td colSpan={canEdit ? 11 : 10} className="px-3 py-8 text-center text-slate-500 dark:text-slate-400">
+                                    No products found. Try clearing filters.
+                                </td>
+                            </tr>
+                        )}
+                    </tbody>
+                  </table>
+                  </div>
+                  {paginatedProducts.length > visiblePaginatedProducts.length && (
+                      <div
+                          ref={loadMoreRowsRef}
+                          className="border-t border-slate-200 px-4 py-3 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400"
+                      >
+                          Scroll to load more products...
+                      </div>
+                  )}
+                  <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-sm dark:border-slate-700">
+                    <span className="text-slate-500 dark:text-slate-400">
+                        {(currentPage - 1) * itemsPerPage + 1}-{Math.min(currentPage * itemsPerPage, sortedFilteredProducts.length)} of {sortedFilteredProducts.length} items
+                    </span>
+                    <div className="flex items-center gap-2">
+                        <InventoryIconButton label="Previous Page" size="small" onClick={() => setCurrentPage(Math.max(1, currentPage - 1))} disabled={currentPage === 1}>
+                            <Icon name="chevron-left" size={12} />
+                        </InventoryIconButton>
+                        <span className="text-slate-500 dark:text-slate-400">Page {currentPage} of {totalPages}</span>
+                        <InventoryIconButton label="Next Page" size="small" onClick={() => setCurrentPage(Math.min(totalPages, currentPage + 1))} disabled={currentPage === totalPages || totalPages === 0}>
+                            <Icon name="chevron-right" size={12} />
+                        </InventoryIconButton>
+                    </div>
+                </div>
+            </div>
             
-            {isModalOpen && canEdit && <ProductProfileModal product={editingProduct} onClose={() => setIsModalOpen(false)} store={store} />}
+            {isModalOpen && canEdit && (
+                <Suspense fallback={null}>
+                    <ProductProfileModal product={editingProduct} onClose={() => setIsModalOpen(false)} store={store} />
+                </Suspense>
+            )}
             {isBulkEditModalOpen && canEdit && (
               <BulkEditModal
                 selectedCount={selectedProductIds.size}
@@ -2807,8 +3785,13 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                     products={products.filter(p => selectedProductIds.has(p.id))}
                     onClose={() => setIsBatchStockModalOpen(false)}
                     store={store}
-                    onConfirm={(adjustments) => {
-                        adjustments.forEach(adj => addInventoryLog(adj));
+                    onConfirm={async (adjustments) => {
+                        const updatedProducts = applyInventoryLogsToProducts(
+                            products.filter((product) => selectedProductIds.has(product.id)),
+                            adjustments
+                        );
+                        await Promise.all(updatedProducts.map((product) => updateProduct(product)));
+                        await Promise.all(adjustments.map((adjustment) => addInventoryLog(adjustment)));
                         setIsBatchStockModalOpen(false);
                         setSelectedProductIds(new Set());
                     }}
@@ -2819,24 +3802,33 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                     products={products}
                     onClose={() => setIsStockTransferModalOpen(false)}
                     store={store}
-                    onConfirm={(sourceLogs, destinationLogs) => {
-                        // Add both source and destination logs
-                        sourceLogs.forEach(log => addInventoryLog(log));
-                        destinationLogs.forEach(log => addInventoryLog(log));
+                    onConfirm={async (sourceLogs, destinationLogs) => {
+                        const transferLogs = [...sourceLogs, ...destinationLogs];
+                        const updatedProducts = applyInventoryLogsToProducts(products, transferLogs);
+                        await Promise.all(updatedProducts.map((product) => updateProduct(product)));
+                        await Promise.all(transferLogs.map((log) => addInventoryLog(log)));
                         setIsStockTransferModalOpen(false);
                         setSelectedProductIds(new Set());
                     }}
                 />
             )}
             {isPurchaseOrderModalOpen && canEdit && (
-                <PurchaseOrderModal
-                    products={products}
-                    onClose={() => setIsPurchaseOrderModalOpen(false)}
-                    store={store}
-                    onCreate={(order) => {
-                        store.addPurchaseOrder(order);
-                        setIsPurchaseOrderModalOpen(false);
-                    }}
+                <Suspense fallback={null}>
+                    <PurchaseOrderModal
+                        products={products}
+                        onClose={() => setIsPurchaseOrderModalOpen(false)}
+                        store={store}
+                        onCreate={(order) => {
+                            store.addPurchaseOrder(order);
+                            setIsPurchaseOrderModalOpen(false);
+                        }}
+                    />
+                </Suspense>
+            )}
+            {importReport && (
+                <ProductImportReportModal
+                    report={importReport}
+                    onClose={() => setImportReport(null)}
                 />
             )}
         </div>
@@ -2849,369 +3841,148 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
 // ... For brevity in response, assuming rest of file is kept and only tab/styling logic is key.
 // But to be safe, I will include the full file content with the fixes.
 
-// Purchase Order Modal Component
-const PurchaseOrderModal: React.FC<{
-  products: Product[];
-  onClose: () => void;
-  store: AppStore;
-  onCreate: (order: Omit<PurchaseOrder, 'id' | 'createdAt' | 'updatedAt'>) => void;
-}> = ({ products, onClose, store, onCreate }) => {
-  const { suppliers } = store;
-  const [supplier, setSupplier] = useState('');
-  const [expectedDeliveryDate, setExpectedDeliveryDate] = useState('');
-  const [notes, setNotes] = useState('');
-  const [selectedProducts, setSelectedProducts] = useState<Record<string, { quantity: number; unitCost: number } | undefined>>({});
-  
-  // Get unique suppliers from products
-  const uniqueSuppliers = useMemo(() => {
-    const supplierSet = new Set(products.map(p => p.supplier).filter(Boolean));
-    return Array.from(supplierSet);
-  }, [products]);
-  
-  // Filter products by selected supplier
-  const supplierProducts = useMemo(() => {
-    return products.filter(p => p.supplier === supplier);
-  }, [products, supplier]);
-  
-  // Handle product selection
-  const handleProductSelect = (productId: string, variantId: string) => {
-    const key = `${productId}-${variantId}`;
-    setSelectedProducts(prev => ({
-      ...prev,
-      [key]: prev[key] ? undefined : { quantity: 1, unitCost: 0 }
-    }));
-  };
-  
-  // Handle quantity change
-  const handleQuantityChange = (productId: string, variantId: string, quantity: number) => {
-    const key = `${productId}-${variantId}`;
-    setSelectedProducts(prev => ({
-      ...prev,
-      [key]: prev[key] ? { ...prev[key], quantity } : prev[key]
-    }));
-  };
-  
-  // Handle unit cost change
-  const handleUnitCostChange = (productId: string, variantId: string, unitCost: number) => {
-    const key = `${productId}-${variantId}`;
-    setSelectedProducts(prev => ({
-      ...prev,
-      [key]: prev[key] ? { ...prev[key], unitCost } : prev[key]
-    }));
-  };
-  
-  // Calculate total amount
-  const totalAmount = useMemo(() => {
-    return Object.entries(selectedProducts).reduce((sum, [key, item]) => {
-      if (item && typeof item === 'object' && 'quantity' in item && 'unitCost' in item) {
-        const typedItem = item as { quantity: number; unitCost: number };
-        return sum + (typedItem.quantity * typedItem.unitCost);
-      }
-      return sum;
-    }, 0);
-  }, [selectedProducts]);
-  
-  // Handle create order
-  const handleCreateOrder = () => {
-    if (!supplier) {
-      alert('Please select a supplier');
-      return;
-    }
-    
-    if (Object.keys(selectedProducts).length === 0) {
-      alert('Please select at least one product');
-      return;
-    }
-    
-    // Validate quantities and costs
-    const hasInvalidItems = Object.values(selectedProducts).some(item => {
-      if (item && typeof item === 'object' && 'quantity' in item && 'unitCost' in item) {
-        const typedItem = item as { quantity: number; unitCost: number };
-        return typedItem.quantity <= 0 || typedItem.unitCost <= 0;
-      }
-      return false;
-    });
-    
-    if (hasInvalidItems) {
-      alert('Please enter valid quantities and unit costs for all selected items');
-      return;
-    }
-    
-    // Create order items
-    const orderItems: PurchaseOrderItem[] = Object.entries(selectedProducts)
-      .filter((entry): entry is [string, { quantity: number; unitCost: number }] => {
-        const [key, item] = entry;
-        if (item && typeof item === 'object' && 'quantity' in item && 'unitCost' in item) {
-          const typedItem = item as { quantity: number; unitCost: number };
-          return typedItem.quantity > 0 && typedItem.unitCost > 0;
-        }
-        return false;
-      })
-      .map(([key, item]) => {
-        const [productId, variantId] = key.split('-');
-        const product = products.find(p => p.id === productId);
-        const variant = product?.variants.find(v => v.id === variantId);
-        
-        if (!product || !variant || !item) {
-          throw new Error('Product or variant not found');
-        }
-        
-        return {
-          productId,
-          variantId,
-          productName: product.name,
-          variantName: variant.name,
-          sku: variant.sku,
-          quantity: item.quantity,
-          unitCost: item.unitCost,
-          totalPrice: item.quantity * item.unitCost
-        };
-      });
-    
-    // Create order
-    const order: Omit<PurchaseOrder, 'id' | 'createdAt' | 'updatedAt'> = {
-      supplier,
-      orderDate: new Date(),
-      expectedDeliveryDate: expectedDeliveryDate ? new Date(expectedDeliveryDate) : undefined,
-      status: 'Pending',
-      items: orderItems,
-      totalAmount,
-      notes,
-      createdBy: store.currentUser?.name || 'Unknown'
-    };
-    
-    onCreate(order);
-  };
-  
-  return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 animate-fade-in">
-      <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
-        <div className="p-6 border-b border-slate-200 dark:border-slate-700 flex justify-between items-center">
-          <h2 className="text-2xl font-bold text-slate-900 dark:text-white">Create Purchase Order</h2>
-          <button 
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-500 dark:text-slate-400 dark:hover:text-slate-300"
-          >
-<Icon name="x" size={24} />
-          </button>
-        </div>
-        
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* Supplier Selection */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+const SerialNumberTrackingView: React.FC<{ store: AppStore }> = ({ store }) => {
+    const { products, currentBranchId } = store;
+    const [searchTerm, setSearchTerm] = useState('');
+    const [statusFilter, setStatusFilter] = useState<'all' | 'available' | 'sold'>('all');
+
+    const serialRows = useMemo(() => {
+        return products
+            .filter((product) => product.archived !== true)
+            .flatMap((product) =>
+                product.variants.flatMap((variant) => {
+                    const branchQuantity = currentBranchId === 'all'
+                        ? (variant?.individualItems && variant?.availableItems ? variant.availableItems.length : variant?.quantity ?? 0)
+                        : (variant?.branchStock?.[currentBranchId] ?? 0);
+
+                    return (variant.individualItems || []).map((item) => ({
+                        productId: product.id,
+                        productName: product.name,
+                        variantName: variant.name || 'Standard',
+                        sku: variant.sku || '',
+                        itemId: item.id,
+                        serialNumber: item.serialNumber || '',
+                        barcode: item.barcode || '',
+                        rfidTag: item.rfidTag || '',
+                        location: item.location || '',
+                        status: item.sold ? 'sold' : 'available',
+                        condition: item.condition || product.condition || '',
+                        branchQuantity
+                    }));
+                })
+            )
+            .filter((row) => {
+                const lowerSearchTerm = searchTerm.trim().toLowerCase();
+                const matchesSearch = !lowerSearchTerm ||
+                    row.productName.toLowerCase().includes(lowerSearchTerm) ||
+                    row.variantName.toLowerCase().includes(lowerSearchTerm) ||
+                    row.serialNumber.toLowerCase().includes(lowerSearchTerm) ||
+                    row.barcode.toLowerCase().includes(lowerSearchTerm) ||
+                    row.rfidTag.toLowerCase().includes(lowerSearchTerm) ||
+                    row.itemId.toLowerCase().includes(lowerSearchTerm);
+                const matchesStatus = statusFilter === 'all' || row.status === statusFilter;
+                return matchesSearch && matchesStatus;
+            });
+    }, [products, currentBranchId, searchTerm, statusFilter]);
+
+    return (
+        <div className="space-y-6">
             <div>
-              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Supplier *</label>
-              <select 
-                value={supplier}
-                onChange={(e) => setSupplier(e.target.value)}
-                className="input-field w-full"
-              >
-                <option value="">Select a supplier</option>
-                {uniqueSuppliers.map(s => (
-                  <option key={s} value={s}>{s}</option>
-                ))}
-              </select>
+                <p className="text-slate-500 dark:text-slate-400 mt-1">Track device-level serials, barcodes, RFID tags, and availability.</p>
             </div>
-            
-            <div>
-              <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Expected Delivery Date</label>
-              <input 
-                type="date"
-                value={expectedDeliveryDate}
-                onChange={(e) => setExpectedDeliveryDate(e.target.value)}
-                className="input-field w-full"
-              />
-            </div>
-          </div>
-          
-          {/* Notes */}
-          <div>
-            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Notes</label>
-            <textarea 
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className="input-field w-full"
-              rows={3}
-              placeholder="Additional notes for this purchase order..."
-            />
-          </div>
-          
-          {/* Product Selection */}
-          {supplier && (
-            <div className="space-y-4">
-              <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Select Products</h3>
-              
-              <div className="bg-white dark:bg-slate-700 rounded-lg border border-slate-200 dark:border-slate-600 overflow-hidden">
-                <div className="overflow-x-auto">
-                  <Table 
-                    size="small"
-                    dataSource={supplierProducts.flatMap(product => 
-                      product.variants.map(variant => ({
-                        ...product,
-                        variant,
-                        key: `${product.id}-${variant.id}`,
-                        isSelected: !!selectedProducts[`${product.id}-${variant.id}`],
-                        item: selectedProducts[`${product.id}-${variant.id}`]
-                      }))
-                    )}
-                    columns={[{
-                      title: '',
-                      key: 'checkbox',
-                      width: '5%',
-                      render: (_, record) => (
-                        <input 
-                          type="checkbox" 
-                          checked={record.isSelected}
-                          onChange={() => handleProductSelect(record.id, record.variant.id)}
-                          className="form-checkbox text-indigo-600 rounded"
+
+            <CompactFilterBar
+                title="Serial Filters"
+                subtitle="Search tracked device IDs, serial numbers, barcodes, and RFID tags."
+                onReset={() => {
+                    setSearchTerm('');
+                    setStatusFilter('all');
+                }}
+                resetLabel="Clear Filters"
+                activeFilterCount={(searchTerm.trim() ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0)}
+                summary={(
+                    <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-900/70 dark:text-slate-300">
+                        {serialRows.length} tracked items
+                    </div>
+                )}
+            >
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <CompactFilterField label="Search">
+                        <CompactFilterInput
+                            type="text"
+                            value={searchTerm}
+                            onChange={(e) => setSearchTerm(e.target.value)}
+                            placeholder="Search product, serial, barcode, RFID, or Device ID..."
                         />
-                      ),
-                    }, {
-                      title: 'Product',
-                      key: 'product',
-                      width: '25%',
-                      render: (_, record) => (
-                        <div>
-                          <div className="font-medium text-slate-900 dark:text-white">{record.name}</div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400">{record.id}</div>
-                        </div>
-                      ),
-                    }, {
-                      title: 'Variant',
-                      key: 'variant',
-                      width: '20%',
-                      render: (_, record) => (
-                        <div>
-                          <div>{record.variant.name}</div>
-                          {record.variant.sku && <div className="text-xs text-slate-500 dark:text-slate-400">SKU: {record.variant.sku}</div>}
-                        </div>
-                      ),
-                    }, {
-                      title: 'Current Stock',
-                      dataIndex: ['variant', 'quantity'],
-                      key: 'currentStock',
-                      align: 'right' as const,
-                      width: '15%',
-                      render: (quantity: number) => (
-                        <span className="text-slate-900 dark:text-white">{quantity}</span>
-                      ),
-                    }, {
-                      title: 'Quantity',
-                      key: 'quantity',
-                      width: '15%',
-                      render: (_, record) => {
-                        if (record.isSelected) {
-                          return (
-                            <input 
-                              type="number" 
-                              min="1"
-                              value={record.item?.quantity || 1}
-                              onChange={(e) => handleQuantityChange(record.id, record.variant.id, parseInt(e.target.value) || 1)}
-                              className="input-field w-full"
-                            />
-                          );
-                        } else {
-                          return <span className="text-slate-400">-</span>;
-                        }
-                      },
-                    }, {
-                      title: 'Unit Cost',
-                      key: 'unitCost',
-                      width: '15%',
-                      render: (_, record) => {
-                        if (record.isSelected) {
-                          return (
-                            <input 
-                              type="number" 
-                              min="0"
-                              step="0.01"
-                              value={record.item?.unitCost || 0}
-                              onChange={(e) => handleUnitCostChange(record.id, record.variant.id, parseFloat(e.target.value) || 0)}
-                              className="input-field w-full"
-                            />
-                          );
-                        } else {
-                          return <span className="text-slate-400">-</span>;
-                        }
-                      },
-                    }, {
-                      title: 'Total',
-                      key: 'total',
-                      align: 'right' as const,
-                      width: '15%',
-                      render: (_, record) => {
-                        if (record.isSelected) {
-                          return (
-                            <span className="font-medium text-slate-900 dark:text-white">
-                              {formatCurrencyNew(((record.item?.quantity || 0) * (record.item?.unitCost || 0)), getCurrencyConfigFromSettings(store.appSettings))}
-                            </span>
-                          );
-                        } else {
-                          return <span className="text-slate-400">-</span>;
-                        }
-                      },
-                    }]}
-                    pagination={false}
-                    rowClassName={(record) => 
-                      record.isSelected ? 'bg-indigo-50 dark:bg-indigo-500/10' : 'hover:bg-slate-50 dark:hover:bg-slate-700/50'
-                    }
-                    locale={{
-                      emptyText: 'No products found for this supplier.'
-                    }}
-                  />
+                    </CompactFilterField>
+                    <CompactFilterField label="Status">
+                        <CompactFilterSelect value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'all' | 'available' | 'sold')}>
+                            <option value="all">All</option>
+                            <option value="available">Available</option>
+                            <option value="sold">Sold</option>
+                        </CompactFilterSelect>
+                    </CompactFilterField>
                 </div>
-              </div>
-            </div>
-          )}
-          
-          {/* Order Summary */}
-          <div className="bg-slate-50 dark:bg-slate-700/50 rounded-lg p-4 border border-slate-200 dark:border-slate-600">
-            <div className="flex justify-between items-center">
-              <div>
-                <h3 className="font-medium text-slate-900 dark:text-white">Order Summary</h3>
-                <p className="text-sm text-slate-500 dark:text-slate-400">
-                  {Object.keys(selectedProducts).filter(key => selectedProducts[key]).length} items selected
-                </p>
-              </div>
-              <div className="text-right">
-                <div className="text-sm text-slate-500 dark:text-slate-400">Total Amount</div>
-                <div className="text-xl font-bold text-slate-900 dark:text-white">
-                  {formatCurrencyNew(totalAmount, getCurrencyConfigFromSettings(store.appSettings))}
+            </CompactFilterBar>
+
+            <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-700 dark:bg-slate-800">
+                <div className="overflow-x-auto">
+                    <table className="w-full min-w-[980px] text-left text-sm">
+                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300">
+                            <tr>
+                                <th className="p-3">Product</th>
+                                <th className="p-3">Variant</th>
+                                <th className="p-3">Device ID</th>
+                                <th className="p-3">Serial</th>
+                                <th className="p-3">Barcode</th>
+                                <th className="p-3">RFID</th>
+                                <th className="p-3">Location</th>
+                                <th className="p-3 text-center">Condition</th>
+                                <th className="p-3 text-center">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {serialRows.length > 0 ? serialRows.map((row) => (
+                                <tr key={row.itemId} className="border-t border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/40">
+                                    <td className="p-3 font-medium text-slate-900 dark:text-white">{row.productName}</td>
+                                    <td className="p-3 text-slate-600 dark:text-slate-400">
+                                        <div>{row.variantName}</div>
+                                        <div className="text-xs">{row.sku || 'No SKU'}</div>
+                                    </td>
+                                    <td className="p-3 font-mono text-xs text-slate-500">{row.itemId}</td>
+                                    <td className="p-3">{row.serialNumber || '-'}</td>
+                                    <td className="p-3">{row.barcode || '-'}</td>
+                                    <td className="p-3">{row.rfidTag || '-'}</td>
+                                    <td className="p-3">{row.location || '-'}</td>
+                                    <td className="p-3 text-center">{row.condition || '-'}</td>
+                                    <td className="p-3 text-center">
+                                        <span className={`rounded-full px-2 py-1 text-xs font-semibold ${row.status === 'sold' ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300' : 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300'}`}>
+                                            {row.status === 'sold' ? 'Sold' : 'Available'}
+                                        </span>
+                                    </td>
+                                </tr>
+                            )) : (
+                                <tr>
+                                    <td colSpan={9} className="p-8 text-center text-slate-500 dark:text-slate-400">
+                                        No tracked serial/device records found.
+                                    </td>
+                                </tr>
+                            )}
+                        </tbody>
+                    </table>
                 </div>
-              </div>
             </div>
-          </div>
         </div>
-        
-        <div className="p-6 border-t border-slate-200 dark:border-slate-700 flex justify-end gap-3">
-          <button 
-            onClick={onClose}
-            className="btn btn-secondary"
-          >
-            Cancel
-          </button>
-          <button 
-            onClick={handleCreateOrder}
-            className="btn btn-primary"
-            disabled={!supplier || Object.keys(selectedProducts).length === 0}
-          >
-            Create Purchase Order
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+    );
 };
 
 const LowStockAlertsView: React.FC<{ store: AppStore }> = ({ store }) => {
     const { products, appSettings, currentBranchId } = store;
     const [alertType, setAlertType] = useState<'low-stock' | 'safety-stock'>('low-stock');
+    const activeProducts = useMemo(() => products.filter((product) => product.archived !== true), [products]);
     
     // Calculate low stock items
     const lowStockItems = useMemo(() => {
-        // Create indexed maps for faster lookups
-        const productMap = new Map(products.map(p => [p.id, p]));
-        
         const items: {
             product: Product;
             variant: ProductVariant;
@@ -3231,7 +4002,7 @@ const LowStockAlertsView: React.FC<{ store: AppStore }> = ({ store }) => {
             });
         });
         
-        products.forEach(product => {
+        activeProducts.forEach(product => {
             product.variants.forEach(variant => {
               const currentStock = currentBranchId === 'all' ? 
                 (variant?.individualItems && variant?.availableItems ? variant.availableItems.length : variant?.quantity ?? 0) : 
@@ -3311,13 +4082,10 @@ const LowStockAlertsView: React.FC<{ store: AppStore }> = ({ store }) => {
             // If neither has daysUntilOutOfStock, sort by current stock
             return a.currentStock - b.currentStock;
         });
-    }, [products, appSettings.inventory.lowStockThreshold, currentBranchId, store.sales]);
+    }, [activeProducts, appSettings.inventory.lowStockThreshold, currentBranchId, store.sales]);
     
     // Calculate safety stock violations
     const safetyStockAlerts = useMemo(() => {
-        // Create indexed maps for faster lookups
-        const productMap = new Map(products.map(p => [p.id, p]));
-        
         const items: {
             product: Product;
             variant: ProductVariant;
@@ -3337,7 +4105,7 @@ const LowStockAlertsView: React.FC<{ store: AppStore }> = ({ store }) => {
             });
         });
         
-        products.forEach(product => {
+        activeProducts.forEach(product => {
             product.variants.forEach(variant => {
               const currentStock = currentBranchId === 'all' ? 
                               (variant?.individualItems && variant?.availableItems ? variant.availableItems.length : variant?.quantity ?? 0) : 
@@ -3383,7 +4151,7 @@ const LowStockAlertsView: React.FC<{ store: AppStore }> = ({ store }) => {
             const bStockRatio = b.currentStock / b.safetyStock;
             return aStockRatio - bStockRatio;
         });
-    }, [products, currentBranchId, store.sales]);
+    }, [activeProducts, currentBranchId, store.sales]);
     
     // Select which alerts to display
     const displayAlerts = alertType === 'low-stock' ? lowStockItems : safetyStockAlerts;
@@ -4002,9 +4770,15 @@ const BatchStockModal: React.FC<{
                 </div>
 
                 <div className="p-6 border-t dark:border-slate-700 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/50">
-                    <button onClick={onClose} className="btn btn-secondary">Cancel</button>
-                    <button onClick={handleGenerateTransferSlip} className="btn btn-secondary">Generate Transfer Slip</button>
-                    <button onClick={handleConfirm} className="btn btn-primary">Confirm Adjustment</button>
+                    <InventoryIconButton label="Cancel" onClick={onClose}>
+                        <Icon name="x" size={13} />
+                    </InventoryIconButton>
+                    <InventoryIconButton label="Generate Transfer Slip" onClick={handleGenerateTransferSlip}>
+                        <Icon name="file-text" size={13} />
+                    </InventoryIconButton>
+                    <InventoryIconButton label="Confirm Adjustment" onClick={handleConfirm} type="primary">
+                        <Icon name="check" size={13} />
+                    </InventoryIconButton>
                 </div>
             </div>
         </div>
@@ -4173,8 +4947,12 @@ const BulkEditModal: React.FC<{
           </div>
         </div>        
         <div className="flex justify-end space-x-4 mt-8">
-          <Button onClick={onClose} className="">Cancel</Button>
-          <Button type="primary" onClick={handleUpdate} className="">Update Products</Button>
+          <InventoryIconButton label="Cancel" onClick={onClose}>
+            <Icon name="x" size={13} />
+          </InventoryIconButton>
+          <InventoryIconButton label="Update Products" type="primary" onClick={handleUpdate}>
+            <Icon name="check" size={13} />
+          </InventoryIconButton>
         </div>
       </div>
     </div>
@@ -4570,10 +5348,12 @@ const BulkPriceUpdateModal: React.FC<{
         </div>
         
         <div className="flex justify-end space-x-4 mt-8">
-          <button onClick={onClose} className="btn btn-secondary" disabled={isSyncing}>Cancel</button>
-          <button onClick={handlePriceUpdate} className="btn btn-primary" disabled={isSyncing}>
-            {isSyncing ? 'Updating...' : 'Update Prices'}
-          </button>
+          <InventoryIconButton label="Cancel" onClick={onClose} disabled={isSyncing}>
+            <Icon name="x" size={13} />
+          </InventoryIconButton>
+          <InventoryIconButton label={isSyncing ? 'Updating Prices' : 'Update Prices'} onClick={handlePriceUpdate} type="primary" disabled={isSyncing}>
+            <Icon name={isSyncing ? 'refresh-cw' : 'check'} size={13} />
+          </InventoryIconButton>
         </div>
       </div>
     </div>
@@ -4978,9 +5758,15 @@ const StockTransferModal: React.FC<{
         </div>
         
         <div className="p-6 border-t dark:border-slate-700 flex justify-end gap-3 bg-slate-50 dark:bg-slate-900/50">
-          <button onClick={onClose} className="btn btn-secondary">Cancel</button>
-          <button onClick={handleGenerateTransferSlip} className="btn btn-secondary">Generate Transfer Slip</button>
-          <button onClick={handleConfirm} className="btn btn-primary">Confirm Transfer</button>
+          <InventoryIconButton label="Cancel" onClick={onClose}>
+            <Icon name="x" size={13} />
+          </InventoryIconButton>
+          <InventoryIconButton label="Generate Transfer Slip" onClick={handleGenerateTransferSlip}>
+            <Icon name="file-text" size={13} />
+          </InventoryIconButton>
+          <InventoryIconButton label="Confirm Transfer" onClick={handleConfirm} type="primary">
+            <Icon name="check" size={13} />
+          </InventoryIconButton>
         </div>
       </div>
     </div>
@@ -5004,7 +5790,11 @@ const ProductDetail: React.FC<{ product: Product, productLogs: InventoryLog[], o
             <div className="flex items-center space-x-4">
                 <button onClick={onBack} className="text-indigo-600 hover:text-indigo-800 p-2 rounded-full hover:bg-indigo-100 dark:hover:bg-slate-700"><Icon name="arrow-left" size={24} /></button>
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white truncate">{product.name}</h2>
-                <button onClick={() => setIsEditModalOpen(true)} className="btn btn-secondary btn-sm ml-auto sm:ml-0">Edit Profile</button>
+                <div className="ml-auto sm:ml-0">
+                    <InventoryIconButton label="Edit Profile" onClick={() => setIsEditModalOpen(true)}>
+                        <Icon name="edit" size={13} />
+                    </InventoryIconButton>
+                </div>
             </div>
             
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -5059,16 +5849,20 @@ const ProductDetail: React.FC<{ product: Product, productLogs: InventoryLog[], o
                                         <td className={`py-2 text-center font-bold ${isLowStock ? 'text-amber-600 dark:text-amber-400' : ''}`}>{currentStock}</td>
                                         <td className="py-2 text-center">
                                             {isLowStock && currentStock > 0 && (
-                                                <button 
+                                                <HoverHint label="Notify Supplier">
+                                                    <button 
                                                     onClick={() => {
                                                         // In a real implementation, this would send an actual notification to the supplier
                                                         // For now, we'll show a success toast notification
                                                         toast.success(`Notification sent to supplier ${product.supplier} for SKU: ${v.sku}`);
                                                     }}
-                                                    className="btn btn-warning btn-sm"
+                                                    className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500 text-white transition-colors hover:bg-amber-600"
+                                                    aria-label="Notify Supplier"
+                                                    title="Notify Supplier"
                                                 >
-                                                    Notify Supplier
+                                                    <Icon name="bell" size={12} />
                                                 </button>
+                                                </HoverHint>
                                             )}
                                         </td>
                                     </tr>
@@ -5093,7 +5887,9 @@ const ProductDetail: React.FC<{ product: Product, productLogs: InventoryLog[], o
                     <table className="w-full text-left text-sm">
                         <thead className="bg-slate-50 dark:bg-slate-700/50"><tr><th className="p-3">Date</th><th className="p-3">Variant</th><th className="p-3">Branch</th><th className="p-3">Type</th><th className="p-3 text-center">Change</th><th className="p-3">Notes</th></tr></thead>
                         <tbody>
-                        {productLogs.map(log => {
+                        {[...productLogs]
+                            .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                            .map(log => {
                             const variant = product.variants.find(v => v.id === log.variantId);
                             const branchName = store.branches.find(b => b.id === log.branchId)?.name || 'Unknown';
                             return (
@@ -5111,7 +5907,11 @@ const ProductDetail: React.FC<{ product: Product, productLogs: InventoryLog[], o
                     </table>
                 </div>
             </div>
-            {isEditModalOpen && <ProductProfileModal product={product} onClose={() => setIsEditModalOpen(false)} store={store} />}
+            {isEditModalOpen && (
+                <Suspense fallback={null}>
+                    <ProductProfileModal product={product} onClose={() => setIsEditModalOpen(false)} store={store} />
+                </Suspense>
+            )}
         </div>
     );
 };
@@ -5209,8 +6009,17 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
     // ... (Same implementation)
     const { printQueue, removeFromPrintQueue, clearPrintQueue } = store;
     const [showPreview, setShowPreview] = useState(false);
+    const [isPreparingPrint, setIsPreparingPrint] = useState(false);
+    const [isSavingPdf, setIsSavingPdf] = useState(false);
+    const [labelJobStatus, setLabelJobStatus] = useState<{ mode: 'print' | 'pdf'; currentPage: number; totalPages: number } | null>(null);
     const labelOffsetTopMm = Number(store.appSettings?.pos?.printCalibration?.labels?.offsetTopMm ?? 0);
     const labelOffsetLeftMm = Number(store.appSettings?.pos?.printCalibration?.labels?.offsetLeftMm ?? 0);
+    const positiveLabelOffsetTopMm = Math.max(0, labelOffsetTopMm);
+    const negativeLabelOffsetTopMm = Math.min(0, labelOffsetTopMm);
+    const positiveLabelOffsetLeftMm = Math.max(0, labelOffsetLeftMm);
+    const negativeLabelOffsetLeftMm = Math.min(0, labelOffsetLeftMm);
+    const pageContentWidthMm = LABEL_PAGE_WIDTH_MM - positiveLabelOffsetLeftMm;
+    const pageContentHeightMm = LABEL_PAGE_HEIGHT_MM - positiveLabelOffsetTopMm;
     const labelPages = useMemo(() => {
         const perPage = 30;
         const pages: typeof printQueue[] = [];
@@ -5251,27 +6060,379 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
         if (ramStorage) parts.push(ramStorage);
         return parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
     };
-    
-    const printAllLabels = () => {
-        if (!printQueue.length) return;
-        window.print();
-    };
+
+    const renderBarcodeSvgMarkup = useCallback(async (value: string) => {
+        const JsBarcodeModule = await import('jsbarcode');
+        const JsBarcode = JsBarcodeModule.default;
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+
+        JsBarcode(svg, value || 'N/A', {
+            format: 'CODE128',
+            width: LABEL_BARCODE_MODULE_WIDTH,
+            height: LABEL_BARCODE_HEIGHT_PX,
+            margin: 0,
+            displayValue: false,
+            background: '#ffffff',
+            lineColor: '#000000',
+        });
+
+        return svg.outerHTML;
+    }, []);
+
+    const renderBarcodeDataUrl = useCallback(async (value: string) => {
+        const JsBarcodeModule = await import('jsbarcode');
+        const JsBarcode = JsBarcodeModule.default;
+        const canvas = document.createElement('canvas');
+
+        JsBarcode(canvas, value || 'N/A', {
+            format: 'CODE128',
+            width: LABEL_BARCODE_MODULE_WIDTH,
+            height: LABEL_BARCODE_HEIGHT_PX,
+            margin: 0,
+            displayValue: false,
+            background: '#ffffff',
+            lineColor: '#000000',
+        });
+
+        return canvas.toDataURL('image/png');
+    }, []);
+
+    useEffect(() => {
+        if (printQueue.length > 0 || showPreview) {
+            preloadBarcode();
+        }
+    }, [printQueue.length, showPreview]);
+
+    useEffect(() => {
+        const handleAfterPrint = () => setIsPreparingPrint(false);
+        window.addEventListener('afterprint', handleAfterPrint);
+        return () => window.removeEventListener('afterprint', handleAfterPrint);
+    }, []);
+
+    const printAllLabels = useCallback(async () => {
+        if (!printQueue.length || isPreparingPrint) return;
+
+        setIsPreparingPrint(true);
+
+        try {
+            await ensureBarcodeComponentLoaded();
+
+            const printWindow = window.open('', '_blank', 'noopener,noreferrer');
+            if (!printWindow) {
+                throw new Error('Print window blocked');
+            }
+
+            const pageMarkup = await Promise.all(
+                labelPages.map(async (page, pageIndex) => {
+                    setLabelJobStatus({ mode: 'print', currentPage: pageIndex + 1, totalPages: labelPages.length });
+                    const labelMarkup = await Promise.all(
+                        page.map(async (item) => {
+                            const labelTitle = escapeHtml(buildLabelTitle(item));
+                            const specLine = escapeHtml(buildSpecLine(item));
+                            const barcodeText = escapeHtml(item.barcode || 'N/A');
+                            const barcodeSvg = await renderBarcodeSvgMarkup(item.barcode || 'N/A');
+
+                            return `
+                                <div class="label-item">
+                                    <div class="label-title">${labelTitle}</div>
+                                    <div class="label-specs">${specLine}</div>
+                                    <div class="label-barcode">
+                                        ${barcodeSvg}
+                                        <span class="label-barcode-number">${barcodeText}</span>
+                                    </div>
+                                </div>
+                            `;
+                        })
+                    );
+
+                    const emptyCells = Math.max(0, 30 - page.length);
+                    const emptyMarkup = Array.from({ length: emptyCells }, () => '<div class="label-item"></div>').join('');
+
+                    return `
+                        <div class="print-page">
+                            ${labelMarkup.join('')}
+                            ${emptyMarkup}
+                        </div>
+                    `;
+                })
+            );
+
+            printWindow.document.open();
+            printWindow.document.write(`
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <meta charset="utf-8" />
+                    <title>Label Print</title>
+                    <style>
+                        @page {
+                            size: A4;
+                            margin: 0;
+                        }
+                        html, body {
+                            width: ${LABEL_PAGE_WIDTH_MM}mm;
+                            margin: 0;
+                            padding: 0;
+                            background: #ffffff;
+                            color: #000000;
+                            -webkit-print-color-adjust: exact;
+                            print-color-adjust: exact;
+                            font-family: Arial, sans-serif;
+                        }
+                        body {
+                            padding: ${positiveLabelOffsetTopMm}mm 0 0 ${positiveLabelOffsetLeftMm}mm;
+                            box-sizing: border-box;
+                            transform: translate(${negativeLabelOffsetLeftMm}mm, ${negativeLabelOffsetTopMm}mm);
+                            transform-origin: top left;
+                        }
+                        .print-page {
+                            width: ${pageContentWidthMm}mm;
+                            height: ${pageContentHeightMm}mm;
+                            display: grid;
+                            grid-template-columns: repeat(${LABEL_COLUMNS}, 1fr);
+                            grid-template-rows: repeat(${LABEL_ROWS}, 1fr);
+                            gap: ${LABEL_GAP_MM}mm;
+                            padding: ${LABEL_PAGE_PADDING_MM}mm;
+                            box-sizing: border-box;
+                            page-break-after: always;
+                            break-after: page;
+                            background: #ffffff;
+                        }
+                        .print-page:last-child {
+                            page-break-after: auto;
+                            break-after: auto;
+                        }
+                        .label-item {
+                            padding: 1mm;
+                            display: flex;
+                            flex-direction: column;
+                            justify-content: space-between;
+                            align-items: center;
+                            box-sizing: border-box;
+                            overflow: hidden;
+                            background: #ffffff;
+                        }
+                        .label-title {
+                            width: 100%;
+                            text-align: center;
+                            font-size: 10px;
+                            font-weight: bold;
+                            line-height: 1.1;
+                            white-space: nowrap;
+                            overflow: hidden;
+                            text-overflow: ellipsis;
+                        }
+                        .label-specs {
+                            width: 100%;
+                            text-align: center;
+                            font-size: 9px;
+                            white-space: nowrap;
+                            overflow: hidden;
+                            text-overflow: ellipsis;
+                        }
+                        .label-barcode {
+                            width: 100%;
+                            display: flex;
+                            flex-direction: column;
+                            align-items: center;
+                            justify-content: flex-end;
+                            gap: 0.5mm;
+                        }
+                        .label-barcode svg {
+                            display: block;
+                            max-width: 100%;
+                            height: ${LABEL_BARCODE_HEIGHT_PX}px;
+                        }
+                        .label-barcode-number {
+                            font-size: 9px;
+                            font-family: monospace;
+                            text-align: center;
+                            letter-spacing: 0.04em;
+                        }
+                    </style>
+                </head>
+                <body>
+                    ${pageMarkup.join('')}
+                    <script>
+                        window.onload = function() {
+                            setTimeout(function() {
+                                window.print();
+                            }, 150);
+                        };
+                        window.onafterprint = function() {
+                            window.close();
+                        };
+                    </script>
+                </body>
+                </html>
+            `);
+            printWindow.document.close();
+        } catch (error) {
+            console.error('Failed to prepare labels for printing:', error);
+            alert('Unable to prepare barcodes for printing. Please try again.');
+        } finally {
+            setLabelJobStatus(null);
+            setIsPreparingPrint(false);
+        }
+    }, [
+        buildLabelTitle,
+        buildSpecLine,
+        isPreparingPrint,
+        labelPages,
+        pageContentHeightMm,
+        pageContentWidthMm,
+        positiveLabelOffsetLeftMm,
+        positiveLabelOffsetTopMm,
+        negativeLabelOffsetLeftMm,
+        negativeLabelOffsetTopMm,
+        printQueue.length,
+        renderBarcodeDataUrl,
+        renderBarcodeSvgMarkup,
+    ]);
+
+    const saveLabelsPdf = useCallback(async () => {
+        if (!printQueue.length || isSavingPdf) return;
+
+        setIsSavingPdf(true);
+
+        try {
+            const [{ jsPDF }, JsBarcodeModule] = await Promise.all([
+                import('jspdf'),
+                import('jsbarcode'),
+            ]);
+            const JsBarcode = JsBarcodeModule.default;
+            const doc = new jsPDF({
+                orientation: 'portrait',
+                unit: 'mm',
+                format: 'a4',
+                compress: true,
+            });
+
+            const gridWidthMm = pageContentWidthMm - (LABEL_PAGE_PADDING_MM * 2);
+            const gridHeightMm = pageContentHeightMm - (LABEL_PAGE_PADDING_MM * 2);
+            const cellWidthMm = (gridWidthMm - (LABEL_GAP_MM * (LABEL_COLUMNS - 1))) / LABEL_COLUMNS;
+            const cellHeightMm = (gridHeightMm - (LABEL_GAP_MM * (LABEL_ROWS - 1))) / LABEL_ROWS;
+
+            const truncateForWidth = (text: string, maxWidthMm: number, fontSizePt: number) => {
+                const normalized = text.replace(/\s+/g, ' ').trim();
+                if (!normalized) return '';
+
+                let candidate = normalized;
+                doc.setFont('helvetica', 'normal');
+                doc.setFontSize(fontSizePt);
+
+                if (doc.getTextWidth(candidate) <= maxWidthMm) return candidate;
+
+                while (candidate.length > 0 && doc.getTextWidth(`${candidate}...`) > maxWidthMm) {
+                    candidate = candidate.slice(0, -1).trimEnd();
+                }
+
+                return candidate ? `${candidate}...` : normalized.slice(0, 1);
+            };
+
+            for (let pageIndex = 0; pageIndex < labelPages.length; pageIndex += 1) {
+                setLabelJobStatus({ mode: 'pdf', currentPage: pageIndex + 1, totalPages: labelPages.length });
+                if (pageIndex > 0) {
+                    doc.addPage('a4', 'portrait');
+                }
+
+                for (let itemIndex = 0; itemIndex < labelPages[pageIndex].length; itemIndex += 1) {
+                    const item = labelPages[pageIndex][itemIndex];
+                    const row = Math.floor(itemIndex / LABEL_COLUMNS);
+                    const column = itemIndex % LABEL_COLUMNS;
+                    const cellX = positiveLabelOffsetLeftMm + LABEL_PAGE_PADDING_MM + (column * (cellWidthMm + LABEL_GAP_MM));
+                    const cellY = positiveLabelOffsetTopMm + LABEL_PAGE_PADDING_MM + (row * (cellHeightMm + LABEL_GAP_MM));
+                    const contentX = cellX + LABEL_CELL_INNER_PADDING_MM;
+                    const contentY = cellY + LABEL_CELL_INNER_PADDING_MM;
+                    const contentWidthMm = cellWidthMm - (LABEL_CELL_INNER_PADDING_MM * 2);
+                    const contentHeightMm = cellHeightMm - (LABEL_CELL_INNER_PADDING_MM * 2);
+
+                    const title = truncateForWidth(buildLabelTitle(item), contentWidthMm, 10);
+                    const specLine = truncateForWidth(buildSpecLine(item), contentWidthMm, 9);
+                    const barcodeText = item.barcode || 'N/A';
+
+                    doc.setFont('helvetica', 'bold');
+                    doc.setFontSize(10);
+                    doc.text(title, contentX + (contentWidthMm / 2), contentY + 4, { align: 'center', baseline: 'top' });
+
+                    doc.setFont('helvetica', 'normal');
+                    doc.setFontSize(9);
+                    doc.text(specLine, contentX + (contentWidthMm / 2), contentY + 9, { align: 'center', baseline: 'top' });
+
+                    const canvas = document.createElement('canvas');
+                    JsBarcode(canvas, barcodeText, {
+                        format: 'CODE128',
+                        width: LABEL_BARCODE_MODULE_WIDTH,
+                        height: LABEL_BARCODE_HEIGHT_PX,
+                        margin: 0,
+                        displayValue: false,
+                        background: '#ffffff',
+                        lineColor: '#000000',
+                    });
+
+                    const barcodeWidthMm = Math.min(contentWidthMm, 18 + (String(barcodeText).length * 0.9));
+                    const barcodeHeightMm = 7.5;
+                    const barcodeX = contentX + ((contentWidthMm - barcodeWidthMm) / 2);
+                    const barcodeY = contentY + Math.max(12, contentHeightMm - barcodeHeightMm - 5.5);
+                    doc.addImage(canvas.toDataURL('image/png'), 'PNG', barcodeX, barcodeY, barcodeWidthMm, barcodeHeightMm, undefined, 'FAST');
+
+                    doc.setFont('courier', 'normal');
+                    doc.setFontSize(9);
+                    doc.text(barcodeText, contentX + (contentWidthMm / 2), barcodeY + barcodeHeightMm + 1.2, { align: 'center', baseline: 'top' });
+                }
+            }
+
+            const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+            doc.save(`labels-${printQueue.length}-${timestamp}.pdf`);
+        } catch (error) {
+            console.error('Failed to save labels PDF:', error);
+            alert('Unable to save labels as PDF. Please try again.');
+        } finally {
+            setLabelJobStatus(null);
+            setIsSavingPdf(false);
+        }
+    }, [
+        buildLabelTitle,
+        buildSpecLine,
+        isSavingPdf,
+        labelPages,
+        pageContentHeightMm,
+        pageContentWidthMm,
+        positiveLabelOffsetLeftMm,
+        positiveLabelOffsetTopMm,
+        printQueue.length,
+    ]);
 
     return (
         <div className="space-y-6">
+            {labelJobStatus && (
+                <div className="bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 rounded-xl px-4 py-3 print:hidden">
+                    <div className="text-sm font-semibold text-indigo-900 dark:text-indigo-100">
+                        {labelJobStatus.mode === 'print' ? 'Preparing print pages...' : 'Building PDF...'}
+                    </div>
+                    <div className="text-xs text-indigo-700 dark:text-indigo-300 mt-1">
+                        Page {labelJobStatus.currentPage} of {labelJobStatus.totalPages}
+                    </div>
+                </div>
+            )}
             <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 flex flex-wrap justify-between items-center gap-4 print:hidden">
                 <div>
                     <h2 className="text-lg font-bold text-slate-900 dark:text-white">Label Queue ({printQueue.length})</h2>
                     <p className="text-sm text-slate-500">Items added from Product Profile {'>'} Stock Tab.</p>
                 </div>
                 <div className="flex flex-wrap gap-3">
-                    <button onClick={clearPrintQueue} className="btn btn-secondary btn-sm text-red-600 hover:bg-red-50">Clear All</button>
-                    <button onClick={printAllLabels} disabled={printQueue.length === 0} className="btn btn-secondary">
-                        Print Sheet
-                    </button>
-                    <button onClick={() => setShowPreview(true)} disabled={printQueue.length === 0} className="btn btn-primary flex items-center gap-2">
-                        Preview Print
-                    </button>
+                    <InventoryIconButton label="Clear All" onClick={clearPrintQueue} danger>
+                        <Icon name="trash" size={13} />
+                    </InventoryIconButton>
+                    <InventoryIconButton label="Print Sheet" onClick={printAllLabels} disabled={printQueue.length === 0 || isPreparingPrint || isSavingPdf}>
+                        <Icon name="printer" size={13} />
+                    </InventoryIconButton>
+                    <InventoryIconButton label="Save PDF" onClick={saveLabelsPdf} disabled={printQueue.length === 0 || isPreparingPrint || isSavingPdf}>
+                        <Icon name="download" size={13} />
+                    </InventoryIconButton>
+                    <InventoryIconButton label="Preview Print" onClick={() => setShowPreview(true)} disabled={printQueue.length === 0 || isPreparingPrint || isSavingPdf} type="primary">
+                        <Icon name="eye" size={13} />
+                    </InventoryIconButton>
                 </div>
             </div>
 
@@ -5296,7 +6457,16 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                                         <td className="p-3">{item.productName} <span className="text-slate-500 text-xs">{item.variantName}</span></td>
                                         <td className="p-3 font-mono">{item.barcode}</td>
                                         <td className="p-3 text-right">
-                                            <button onClick={() => removeFromPrintQueue(item.id)} className="text-red-500 hover:underline text-xs">Remove</button>
+                                            <HoverHint label="Remove Label">
+                                                <button
+                                                    onClick={() => removeFromPrintQueue(item.id)}
+                                                    className="flex h-6 w-6 items-center justify-center rounded-md text-red-500 transition-colors hover:bg-red-50"
+                                                    aria-label="Remove Label"
+                                                    title="Remove Label"
+                                                >
+                                                    <Icon name="trash" size={11} />
+                                                </button>
+                                            </HoverHint>
                                         </td>
                                     </tr>
                                 ))}
@@ -5320,24 +6490,48 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                         <div className="flex-1 overflow-y-auto bg-slate-200/50 dark:bg-black/50 p-4 flex justify-center">
                             <div className="space-y-6 transform scale-75 sm:scale-90 md:scale-100 origin-top transition-transform">
                                 {labelPages.map((page, pageIndex) => (
-                                    <div key={`preview-page-${pageIndex}`} className="bg-white shadow-xl w-[210mm] h-[297mm] grid grid-cols-3 grid-rows-10 gap-[1mm] p-[2mm] text-black box-border">
+                                    <div
+                                        key={`preview-page-${pageIndex}`}
+                                        className="bg-white shadow-xl text-black box-border"
+                                        style={{
+                                            width: `${LABEL_PAGE_WIDTH_MM}mm`,
+                                            height: `${LABEL_PAGE_HEIGHT_MM}mm`,
+                                            paddingTop: `${positiveLabelOffsetTopMm}mm`,
+                                            paddingLeft: `${positiveLabelOffsetLeftMm}mm`,
+                                            marginTop: `${negativeLabelOffsetTopMm}mm`,
+                                            marginLeft: `${negativeLabelOffsetLeftMm}mm`,
+                                        }}
+                                    >
+                                        <div
+                                            className="grid box-border"
+                                            style={{
+                                                width: `${pageContentWidthMm}mm`,
+                                                height: `${pageContentHeightMm}mm`,
+                                                gridTemplateColumns: `repeat(${LABEL_COLUMNS}, 1fr)`,
+                                                gridTemplateRows: `repeat(${LABEL_ROWS}, 1fr)`,
+                                                gap: `${LABEL_GAP_MM}mm`,
+                                                padding: `${LABEL_PAGE_PADDING_MM}mm`,
+                                            }}
+                                        >
                                         {page.map(item => {
                                             const labelTitle = buildLabelTitle(item);
                                             const specLine = buildSpecLine(item);
                                             return (
-                                                <div key={item.id} className="p-[1mm] flex flex-col justify-between items-center text-black bg-white" style={{ minHeight: '27.7mm', maxHeight: '27.7mm' }}>
-                                                    <p className="font-bold leading-tight truncate text-center" style={{ fontSize: '10px', lineHeight: '1.1', width: '100%' }}>{labelTitle}</p>
-                                                    <p className="truncate text-center" style={{ fontSize: '9px', width: '100%' }}>{specLine}</p>
-                                                    <div className="flex flex-col items-center">
-                                                        <Barcode 
+                                                <div key={item.id} className="p-[1mm] flex flex-col justify-between items-center text-black bg-white overflow-hidden">
+                                                    <p className="font-bold leading-tight text-center whitespace-nowrap overflow-hidden text-ellipsis" style={{ fontSize: '10px', lineHeight: '1.1', width: '100%' }}>{labelTitle}</p>
+                                                    <p className="text-center whitespace-nowrap overflow-hidden text-ellipsis" style={{ fontSize: '9px', width: '100%' }}>{specLine}</p>
+                                                    <div className="flex w-full flex-col items-center" style={{ gap: '0.5mm' }}>
+                                                        <LazyBarcode
                                                             value={item.barcode || 'N/A'} 
                                                             format="CODE128"
-                                                            width={1}
-                                                            height={20}
+                                                            width={LABEL_BARCODE_MODULE_WIDTH}
+                                                            height={LABEL_BARCODE_HEIGHT_PX}
+                                                            margin={0}
                                                             displayValue={false}
-                                                            background="transparent"
+                                                            lineColor="#000000"
+                                                            background="#ffffff"
                                                         />
-                                                        <p className="font-mono tracking-widest text-center" style={{ fontSize: '9px' }}>{item.barcode}</p>
+                                                        <p className="font-mono text-center" style={{ fontSize: '9px', letterSpacing: '0.04em' }}>{item.barcode}</p>
                                                     </div>
                                                 </div>
                                             );
@@ -5345,6 +6539,7 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                                         {Array.from({ length: Math.max(0, 30 - page.length) }).map((_, emptyIndex) => (
                                             <div key={`preview-empty-${pageIndex}-${emptyIndex}`} className="p-[1mm] bg-white" />
                                         ))}
+                                        </div>
                                     </div>
                                 ))}
                             </div>
@@ -5353,8 +6548,15 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                         <div className="p-4 border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 flex justify-between items-center">
                             <div className="text-sm text-slate-500">Total Labels: {printQueue.length}</div>
                             <div className="flex gap-3">
-                                <button onClick={() => setShowPreview(false)} className="btn btn-secondary">Close</button>
-                                <button onClick={printAllLabels} className="btn btn-secondary">Print Sheet</button>
+                                <InventoryIconButton label="Close Preview" onClick={() => setShowPreview(false)}>
+                                    <Icon name="x" size={13} />
+                                </InventoryIconButton>
+                                <InventoryIconButton label="Print Sheet" onClick={printAllLabels} disabled={isPreparingPrint || isSavingPdf}>
+                                    <Icon name="printer" size={13} />
+                                </InventoryIconButton>
+                                <InventoryIconButton label="Save PDF" onClick={saveLabelsPdf} disabled={isPreparingPrint || isSavingPdf}>
+                                    <Icon name="download" size={13} />
+                                </InventoryIconButton>
                             </div>
                         </div>
                     </div>
@@ -5388,23 +6590,23 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                             }
                             .print-only-root {
                                 display: block !important;
-                                position: fixed;
-                                left: ${labelOffsetLeftMm}mm;
-                                top: ${labelOffsetTopMm}mm;
+                                position: relative;
                                 margin: 0 !important;
-                                padding: 0 !important;
-                                width: 210mm;
+                                padding: ${positiveLabelOffsetTopMm}mm 0 0 ${positiveLabelOffsetLeftMm}mm !important;
+                                width: ${LABEL_PAGE_WIDTH_MM}mm;
                                 background: #ffffff !important;
                                 box-sizing: border-box;
+                                transform: translate(${negativeLabelOffsetLeftMm}mm, ${negativeLabelOffsetTopMm}mm);
+                                transform-origin: top left;
                             }
                             .print-only-root .print-page {
-                                width: 210mm;
-                                height: 297mm;
+                                width: ${pageContentWidthMm}mm;
+                                height: ${pageContentHeightMm}mm;
                                 display: grid;
-                                grid-template-columns: repeat(3, 1fr);
-                                grid-template-rows: repeat(10, 1fr);
-                                gap: 1mm;
-                                padding: 2mm;
+                                grid-template-columns: repeat(${LABEL_COLUMNS}, 1fr);
+                                grid-template-rows: repeat(${LABEL_ROWS}, 1fr);
+                                gap: ${LABEL_GAP_MM}mm;
+                                padding: ${LABEL_PAGE_PADDING_MM}mm;
                                 page-break-after: always;
                                 break-after: page;
                                 box-sizing: border-box;
@@ -5449,15 +6651,20 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                                 display: flex;
                                 flex-direction: column;
                                 align-items: center;
+                                justify-content: flex-end;
+                                gap: 0.5mm;
+                                width: 100%;
                             }
                             .print-only-root .label-barcode svg {
-                                width: 100% !important;
-                                height: 20px !important;
+                                display: block;
+                                max-width: 100%;
+                                height: ${LABEL_BARCODE_HEIGHT_PX}px !important;
                             }
                             .print-only-root .label-barcode-number {
                                 font-size: 9px;
                                 font-family: monospace;
                                 text-align: center;
+                                letter-spacing: 0.04em;
                             }
                         }
                     `}</style>
@@ -5468,13 +6675,15 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                                     <div className="label-title">{buildLabelTitle(item)}</div>
                                     <div className="label-specs">{buildSpecLine(item)}</div>
                                     <div className="label-barcode">
-                                        <Barcode 
+                                        <LazyBarcode
                                             value={item.barcode || 'N/A'} 
                                             format="CODE128"
-                                            width={1}
-                                            height={20}
+                                            width={LABEL_BARCODE_MODULE_WIDTH}
+                                            height={LABEL_BARCODE_HEIGHT_PX}
+                                            margin={0}
                                             displayValue={false}
-                                            background="transparent"
+                                            lineColor="#000000"
+                                            background="#ffffff"
                                         />
                                         <span className="label-barcode-number">{item.barcode}</span>
                                     </div>
@@ -5495,6 +6704,14 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
 const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
     const { products, updateProduct, deleteProducts } = store;
     const currentBranchId = store.currentBranchId || 'all';
+    const currentUserRole = store.currentUser?.role;
+    const canPermanentlyDelete =
+        currentUserRole === 'super-admin' ||
+        currentUserRole === 'admin' ||
+        currentUserRole === 'business-owner' ||
+        currentUserRole === 'manager';
+    const [archivePage, setArchivePage] = useState(1);
+    const archivePageSize = 20;
     
     // Get archived products
     const archivedProducts = useMemo(() => {
@@ -5515,12 +6732,22 @@ const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
             deleteProducts([product.id]);
         }
     };
+
+    const handleRestore = async (product: Product) => {
+        await updateProduct({
+            ...product,
+            archived: false
+        });
+    };
+
+    const paginatedArchivedProducts = archivedProducts.slice((archivePage - 1) * archivePageSize, archivePage * archivePageSize);
+    const totalArchivePages = Math.max(1, Math.ceil(archivedProducts.length / archivePageSize));
     
     return (
         <div className="space-y-6">
             <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
                 <h2 className="text-lg font-bold text-slate-900 dark:text-white mb-2">Archived Products</h2>
-                <p className="text-sm text-slate-500">Permanently delete archived products from the system</p>
+                <p className="text-sm text-slate-500">Restore archived products back into inventory, or permanently delete them from the system.</p>
             </div>
             
             {archivedProducts.length === 0 ? (
@@ -5529,48 +6756,53 @@ const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
                 </div>
             ) : (
                 <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                    <Table
-                        dataSource={archivedProducts}
-                        rowKey="id"
-                        pagination={{ pageSize: 20 }}
-                        size="small"
-                        columns={[
-                            {
-                                title: 'Product',
-                                dataIndex: 'name',
-                                key: 'name',
-                                render: (text, record) => (
-                                    <div>
-                                        <div className="font-medium">{text}</div>
-                                        <div className="text-xs text-slate-500">{record.brand} {record.model}</div>
-                                    </div>
-                                )
-                            },
-                            {
-                                title: 'Category',
-                                dataIndex: 'category',
-                                key: 'category'
-                            },
-                            {
-                                title: 'Stock',
-                                key: 'stock',
-                                render: (_, record) => getStock(record)
-                            },
-                            {
-                                title: 'Actions',
-                                key: 'actions',
-                                render: (_, record) => (
-                                    <Button
-                                        size="small"
-                                        danger
-                                        onClick={() => handleDelete(record)}
-                                    >
-                                        Delete
-                                    </Button>
-                                )
-                            }
-                        ]}
-                    />
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                            <thead className="bg-slate-50 text-slate-600 dark:bg-slate-900/40 dark:text-slate-300">
+                                <tr>
+                                    <th className="px-4 py-3 font-semibold">Product</th>
+                                    <th className="px-4 py-3 font-semibold">Category</th>
+                                    <th className="px-4 py-3 font-semibold">Stock</th>
+                                    <th className="px-4 py-3 font-semibold">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {paginatedArchivedProducts.map((record) => (
+                                    <tr key={record.id} className="border-t border-slate-200 dark:border-slate-700">
+                                        <td className="px-4 py-3">
+                                            <div className="font-medium">{record.name}</div>
+                                            <div className="text-xs text-slate-500">{record.brand} {record.model}</div>
+                                        </td>
+                                        <td className="px-4 py-3">{record.category}</td>
+                                        <td className="px-4 py-3">{getStock(record)}</td>
+                                        <td className="px-4 py-3">
+                                            <div className="flex items-center gap-2">
+                                                <InventoryIconButton label="Restore Product" size="small" onClick={() => handleRestore(record)}>
+                                                    <Icon name="corner-up-left" size={12} />
+                                                </InventoryIconButton>
+                                                {canPermanentlyDelete && (
+                                                    <InventoryIconButton label="Delete Product" size="small" danger onClick={() => handleDelete(record)}>
+                                                        <Icon name="trash" size={12} />
+                                                    </InventoryIconButton>
+                                                )}
+                                            </div>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-sm dark:border-slate-700">
+                        <span className="text-slate-500 dark:text-slate-400">Page {archivePage} of {totalArchivePages}</span>
+                        <div className="flex items-center gap-2">
+                            <InventoryIconButton label="Previous Page" size="small" onClick={() => setArchivePage(Math.max(1, archivePage - 1))} disabled={archivePage === 1}>
+                                <Icon name="chevron-left" size={12} />
+                            </InventoryIconButton>
+                            <InventoryIconButton label="Next Page" size="small" onClick={() => setArchivePage(Math.min(totalArchivePages, archivePage + 1))} disabled={archivePage === totalArchivePages}>
+                                <Icon name="chevron-right" size={12} />
+                            </InventoryIconButton>
+                        </div>
+                    </div>
                 </div>
             )}
         </div>
@@ -6284,3061 +7516,7 @@ const ABCAnalysisView: React.FC<{ store: AppStore }> = ({ store }) => {
     );
 };
 
-// Expiration Date Monitoring View Component
-const ExpirationMonitoringView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { products, appSettings } = store;
-    
-    // Get all variants with expiration dates
-    const expiringItems = useMemo(() => {
-        const items: {
-            product: Product;
-            variant: ProductVariant;
-            daysUntilExpiry: number;
-            expiryDate: string;
-            currentStock: number;
-        }[] = [];
-        
-        const today = new Date();
-        
-        products.forEach(product => {
-            product.variants.forEach(variant => {
-                if (variant.expiryDate) {
-                    const expiryDate = new Date(variant.expiryDate);
-                    const timeDiff = expiryDate.getTime() - today.getTime();
-                    const daysUntilExpiry = Math.ceil(timeDiff / (1000 * 3600 * 24));
-                    
-                    items.push({
-                        product,
-                        variant,
-                        daysUntilExpiry,
-                        expiryDate: variant.expiryDate,
-                        currentStock: (variant?.individualItems && variant?.availableItems ? variant.availableItems.length : variant.quantity)
-                    });
-                }
-            });
-        });
-        
-        // Sort by days until expiry (closest first)
-        return items.sort((a, b) => a.daysUntilExpiry - b.daysUntilExpiry);
-    }, [products]);
-    
-    // Filter items by expiration status
-    const expiredItems = expiringItems.filter(item => item.daysUntilExpiry < 0);
-    const expiringSoonItems = expiringItems.filter(item => item.daysUntilExpiry >= 0 && item.daysUntilExpiry <= 30);
-    const expiringLaterItems = expiringItems.filter(item => item.daysUntilExpiry > 30);
-    
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        const currencyConfig = getCurrencyConfigFromSettings(appSettings);
-        return formatCurrencyNew(amount, currencyConfig);
-    };
-    
-    // Get expiration status for styling
-    const getExpirationStatusClass = (daysUntilExpiry: number) => {
-        if (daysUntilExpiry < 0) return 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-400';
-        if (daysUntilExpiry <= 7) return 'bg-orange-100 text-orange-800 dark:bg-orange-900/20 dark:text-orange-400';
-        if (daysUntilExpiry <= 30) return 'bg-amber-100 text-amber-800 dark:bg-amber-900/20 dark:text-amber-400';
-        return 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400';
-    };
-    
-    // Get expiration status text
-    const getExpirationStatusText = (daysUntilExpiry: number) => {
-        if (daysUntilExpiry < 0) return 'Expired';
-        if (daysUntilExpiry === 0) return 'Expires Today';
-        if (daysUntilExpiry === 1) return 'Expires Tomorrow';
-        return `Expires in ${daysUntilExpiry} days`;
-    };
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50">Expiration Monitoring</h2>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Track items with expiration dates and prevent losses</p>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400">Total Items with Expiry</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{expiringItems.length}</div>
-                </div>
-            </div>
-            
-            {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Expired Items</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{expiredItems.length}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Expiring Soon (≤30 days)</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{expiringSoonItems.length}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Expiring Later (&gt;30 days)</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{expiringLaterItems.length}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Value at Risk</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {formatCurrency(expiringItems.reduce((sum, item) => sum + (item.currentStock * item.variant.costPrice), 0))}
-                    </div>
-                </div>
-            </div>
-            
-            {/* Expiring Items Table */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Items with Expiration Dates</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">Sorted by expiration date (closest first)</p>
-                </div>
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left">
-                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                            <tr>
-                                <th className="p-4">Product</th>
-                                <th className="p-4">Variant</th>
-                                <th className="p-4 text-center">Current Stock</th>
-                                <th className="p-4 text-center">Expiry Date</th>
-                                <th className="p-4 text-center">Status</th>
-                                <th className="p-4 text-right">Value</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {expiringItems.length > 0 ? (
-                                expiringItems.map((item, index) => (
-                                    <tr key={`${item.product.id}-${item.variant.id}`} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                        <td className="p-4 font-medium">{item.product.name}</td>
-                                        <td className="p-4">
-                                            <div>{item.variant.name}</div>
-                                            <div className="text-xs text-slate-500">{item.variant.sku || 'No SKU'}</div>
-                                        </td>
-                                        <td className="p-4 text-center font-bold">{item.currentStock}</td>
-                                        <td className="p-4 text-center">
-                                            <div>{new Date(item.expiryDate).toLocaleDateString()}</div>
-                                            <div className="text-xs text-slate-500">
-                                                {item.daysUntilExpiry < 0 ? `${Math.abs(item.daysUntilExpiry)} days ago` : `in ${item.daysUntilExpiry} days`}
-                                            </div>
-                                        </td>
-                                        <td className="p-4 text-center">
-                                            <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getExpirationStatusClass(item.daysUntilExpiry)}`}>
-                                                {getExpirationStatusText(item.daysUntilExpiry)}
-                                            </span>
-                                        </td>
-                                        <td className="p-4 text-right">
-                                            {formatCurrency(item.currentStock * item.variant.costPrice)}
-                                        </td>
-                                    </tr>
-                                ))
-                            ) : (
-                                <tr>
-                                    <td colSpan={6} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                        No items with expiration dates found. Add expiry dates to product variants to track them here.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-            
-            {/* Action Recommendations */}
-            {expiringItems.length > 0 && (
-                <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <h3 className="font-bold text-slate-900 dark:text-white mb-4">Action Recommendations</h3>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg">
-                            <h4 className="font-bold text-red-800 dark:text-red-200 mb-2">Expired Items ({expiredItems.length})</h4>
-                            <p className="text-sm text-red-700 dark:text-red-300">
-                                These items have already expired and should be removed from inventory to prevent losses.
-                            </p>
-                        </div>
-                        <div className="p-4 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
-                            <h4 className="font-bold text-orange-800 dark:text-orange-200 mb-2">Expiring Soon ({expiringSoonItems.length})</h4>
-                            <p className="text-sm text-orange-700 dark:text-orange-300">
-                                These items will expire within 30 days. Consider discounting or promoting them to reduce waste.
-                            </p>
-                        </div>
-                        <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg">
-                            <h4 className="font-bold text-green-800 dark:text-green-200 mb-2">Long-term Stock ({expiringLaterItems.length})</h4>
-                            <p className="text-sm text-green-700 dark:text-green-300">
-                                These items have longer shelf lives. Monitor them regularly to ensure optimal rotation.
-                            </p>
-                        </div>
-                    </div>
-                </div>
-            )}
-        </div>
-    );
-};
-
-// Batch Tracking View Component
-const BatchTrackingView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { products, appSettings } = store;
-    
-    // Get all variants with batch numbers
-    const batchItems = useMemo(() => {
-        const items: {
-            product: Product;
-            variant: ProductVariant;
-            batchNumber: string;
-            currentStock: number;
-            expiryDate?: string;
-        }[] = [];
-        
-        products.forEach(product => {
-            product.variants.forEach(variant => {
-                if (variant.batchNumber) {
-                    items.push({
-                        product,
-                        variant,
-                        batchNumber: variant.batchNumber,
-                        currentStock: (variant?.individualItems && variant?.availableItems ? variant.availableItems.length : variant.quantity),
-                        expiryDate: variant.expiryDate
-                    });
-                }
-            });
-        });
-        
-        // Sort by product name and then by batch number
-        return items.sort((a, b) => {
-            if (a.product.name !== b.product.name) {
-                return a.product.name.localeCompare(b.product.name);
-            }
-            return a.batchNumber.localeCompare(b.batchNumber);
-        });
-    }, [products]);
-    
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        return `${getCurrencyConfigFromSettings(appSettings).symbol}${amount.toLocaleString(undefined, {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        })}`;
-    };
-    
-    // Get stock status for styling
-    const getStockStatusClass = (currentStock: number) => {
-        if (currentStock === 0) return 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-400';
-        if (currentStock <= 5) return 'bg-amber-100 text-amber-800 dark:bg-amber-900/20 dark:text-amber-400';
-        return 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400';
-    };
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Track inventory by batch numbers</p>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400">Total Batches</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{batchItems.length}</div>
-                </div>
-            </div>
-            
-            {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Unique Products</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {[...new Set(batchItems.map(item => item.product.id))].length}
-                    </div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Stock</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {batchItems.reduce((sum, item) => sum + item.currentStock, 0)}
-                    </div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Value</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {formatCurrency(batchItems.reduce((sum, item) => sum + (item.currentStock * item.variant.costPrice), 0))}
-                    </div>
-                </div>
-            </div>
-            
-            {/* Batch Items Table */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Batch Inventory</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">All items with assigned batch numbers</p>
-                </div>
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left">
-                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                            <tr>
-                                <th className="p-4">Product</th>
-                                <th className="p-4">Variant</th>
-                                <th className="p-4">Batch Number</th>
-                                <th className="p-4 text-center">Current Stock</th>
-                                <th className="p-4 text-center">Expiry Date</th>
-                                <th className="p-4 text-right">Value</th>
-                                <th className="p-4 text-center">Status</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {batchItems.length > 0 ? (
-                                batchItems.map((item, index) => (
-                                    <tr key={`${item.product.id}-${item.variant.id}-${item.batchNumber}`} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                        <td className="p-4 font-medium">{item.product.name}</td>
-                                        <td className="p-4">
-                                            <div>{item.variant.name}</div>
-                                            <div className="text-xs text-slate-500">{item.variant.sku || 'No SKU'}</div>
-                                        </td>
-                                        <td className="p-4 font-mono text-sm">{item.batchNumber}</td>
-                                        <td className="p-4 text-center font-bold">{item.currentStock}</td>
-                                        <td className="p-4 text-center">
-                                            {item.expiryDate ? new Date(item.expiryDate).toLocaleDateString() : 'N/A'}
-                                        </td>
-                                        <td className="p-4 text-right">
-                                            {formatCurrency(item.currentStock * item.variant.costPrice)}
-                                        </td>
-                                        <td className="p-4 text-center">
-                                            <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getStockStatusClass(item.currentStock)}`}>
-                                                {item.currentStock === 0 ? 'Out of Stock' : `${item.currentStock} units`}
-                                            </span>
-                                        </td>
-                                    </tr>
-                                ))
-                            ) : (
-                                <tr>
-                                    <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                        No items with batch numbers found. Add batch numbers to product variants to track them here.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-            
-            {/* Instructions */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <h3 className="font-bold text-slate-900 dark:text-white mb-4">How to Track Items by Batch</h3>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-                        <h4 className="font-bold text-blue-800 dark:text-blue-200 mb-2">1. Add Batch Numbers</h4>
-                        <p className="text-sm text-blue-700 dark:text-blue-300">
-                            Go to the product details and add batch numbers to variants in the Stock tab.
-                        </p>
-                    </div>
-                    <div className="p-4 bg-amber-50 dark:bg-amber-900/20 rounded-lg">
-                        <h4 className="font-bold text-amber-800 dark:text-amber-200 mb-2">2. Monitor Stock</h4>
-                        <p className="text-sm text-amber-700 dark:text-amber-300">
-                            Track inventory by batch to monitor availability and rotation.
-                        </p>
-                    </div>
-                    <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg">
-                        <h4 className="font-bold text-green-800 dark:text-green-200 mb-2">3. FIFO Management</h4>
-                        <p className="text-sm text-green-700 dark:text-green-300">
-                            Use batch tracking to implement First In, First Out (FIFO) inventory management.
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-// Economic Order Quantity Optimization View Component
-const EOQOptimizationView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { products, appSettings, sales } = store;
-    
-    // Calculate EOQ and safety stock for each product variant
-    const eoqData = useMemo(() => {
-        const items: {
-            product: Product;
-            variant: ProductVariant;
-            annualDemand: number;
-            orderingCost: number;
-            holdingCost: number;
-            eoq: number;
-            safetyStock: number;
-            reorderPoint: number;
-            currentStock: number;
-            recommendedOrderQty: number;
-            totalAnnualCost: number;
-            leadTimeDays: number;
-            dailyDemand: number;
-            stockoutRisk: number;
-        }[] = [];
-        
-        products.forEach(product => {
-            product.variants.forEach(variant => {
-                // Calculate annual demand based on sales history
-                const variantSales = sales.filter(sale => 
-                    sale.items.some(item => item.id === variant.id)
-                );
-                
-                // Calculate total quantity sold
-                const totalSold = variantSales.reduce((sum, sale) => {
-                    return sum + sale.items
-                        .filter(item => item.id === variant.id)
-                        .reduce((itemSum, item) => itemSum + item.cartQuantity, 0);
-                }, 0);
-                
-                // Calculate sales period in days
-                if (variantSales.length > 0) {
-                    const firstSaleDate = new Date(Math.min(...variantSales.map(s => s.date.getTime())));
-                    const lastSaleDate = new Date(Math.max(...variantSales.map(s => s.date.getTime())));
-                    const salesPeriodDays = Math.ceil((lastSaleDate.getTime() - firstSaleDate.getTime()) / (1000 * 60 * 60 * 24));
-                    
-                    if (salesPeriodDays > 0) {
-                        // Annualize demand (assuming 365 days in a year)
-                        const annualDemand = (totalSold / salesPeriodDays) * 365;
-                        
-                        // Estimate ordering cost (fixed cost per order)
-                        // This could be made configurable in appSettings
-                        const orderingCost = appSettings.inventory.orderingCost || 50; // Default $50 per order
-                        
-                        // Holding cost (annual holding cost as percentage of unit cost)
-                        const holdingCostRate = appSettings.inventory.holdingCostRate || 0.2; // Default 20% of unit cost
-                        const holdingCost = variant.costPrice * holdingCostRate;
-                        
-                        // Calculate EOQ using formula: √(2DS/H)
-                        // Where D = Annual Demand, S = Ordering Cost, H = Holding Cost
-                        const eoq = Math.sqrt((2 * annualDemand * orderingCost) / holdingCost);
-                        
-                        // Calculate safety stock with more sophisticated approach
-                        // Using standard deviation of daily demand for better accuracy
-                        const dailyDemand = annualDemand / 365;
-                        
-                        // Calculate standard deviation of daily demand
-                        const dailyDemands: number[] = [];
-                        variantSales.forEach(sale => {
-                            sale.items.forEach(item => {
-                                if (item.id === variant.id) {
-                                    // Distribute cart quantity across sales period if needed
-                                    dailyDemands.push(item.cartQuantity);
-                                }
-                            });
-                        });
-                        
-                        // Calculate standard deviation
-                        let stdDevDailyDemand = 0;
-                        if (dailyDemands.length > 1) {
-                            const mean = dailyDemands.reduce((a, b) => a + b, 0) / dailyDemands.length;
-                            const squareDiffs = dailyDemands.map(value => Math.pow(value - mean, 2));
-                            const avgSquareDiff = squareDiffs.reduce((a, b) => a + b, 0) / squareDiffs.length;
-                            stdDevDailyDemand = Math.sqrt(avgSquareDiff);
-                        } else {
-                            // Fallback to simple estimation
-                            stdDevDailyDemand = dailyDemand * 0.2; // Assume 20% variability
-                        }
-                        
-                        // Lead time (could be made configurable per supplier)
-                        const leadTimeDays = variant.leadTimeDays || appSettings.inventory.defaultLeadTime || 7;
-                        
-                        // Service level factor (Z-score for desired service level)
-                        // 1.65 for 95% service level, 2.33 for 99% service level
-                        const serviceLevelFactor = appSettings.inventory.serviceLevelFactor || 1.65; // Default 95%
-                        
-                        // Safety stock = Z * σ * √L
-                        const safetyStock = serviceLevelFactor * stdDevDailyDemand * Math.sqrt(leadTimeDays);
-                        
-                        // Calculate reorder point
-                        const reorderPoint = (dailyDemand * leadTimeDays) + safetyStock;
-                        
-                        // Current stock level
-                        const currentStock = (variant?.individualItems && variant?.availableItems ? variant.availableItems.length : variant.quantity);
-                        
-                        // Recommended order quantity (if below reorder point)
-                        const recommendedOrderQty = currentStock < reorderPoint ? eoq : 0;
-                        
-                        // Calculate total inventory cost
-                        const orderingCostComponent = (annualDemand / eoq) * orderingCost;
-                        const holdingCostComponent = (eoq / 2) * holdingCost;
-                        const safetyStockHoldingCost = safetyStock * holdingCost;
-                        const totalAnnualCost = orderingCostComponent + holdingCostComponent + safetyStockHoldingCost;
-                        
-                        // Calculate stockout risk
-                        const stockoutRisk = 100 - (serviceLevelFactor * 100);
-                        
-                        items.push({
-                            product,
-                            variant,
-                            annualDemand,
-                            orderingCost,
-                            holdingCost,
-                            eoq: isNaN(eoq) || !isFinite(eoq) ? 0 : Math.ceil(eoq),
-                            safetyStock: isNaN(safetyStock) || !isFinite(safetyStock) ? 0 : Math.ceil(safetyStock),
-                            reorderPoint: isNaN(reorderPoint) || !isFinite(reorderPoint) ? 0 : Math.ceil(reorderPoint),
-                            currentStock,
-                            recommendedOrderQty: isNaN(recommendedOrderQty) || !isFinite(recommendedOrderQty) ? 0 : Math.ceil(recommendedOrderQty),
-                            totalAnnualCost: isNaN(totalAnnualCost) || !isFinite(totalAnnualCost) ? 0 : totalAnnualCost,
-                            leadTimeDays,
-                            dailyDemand,
-                            stockoutRisk: isNaN(stockoutRisk) || !isFinite(stockoutRisk) ? 0 : stockoutRisk
-                        });
-                    }
-                }
-            });
-        });
-        
-        // Sort by annual demand (highest first)
-        return items.sort((a, b) => b.annualDemand - a.annualDemand);
-    }, [products, sales, appSettings.inventory.defaultLeadTime, appSettings.inventory.holdingCostRate, appSettings.inventory.orderingCost, appSettings.inventory.serviceLevelFactor]);
-    
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        return `${getCurrencyConfigFromSettings(appSettings).symbol}${amount.toLocaleString(undefined, {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        })}`;
-    };
-    
-    // Get stock status for styling
-    const getStockStatusClass = (currentStock: number, reorderPoint: number) => {
-        if (currentStock < reorderPoint * 0.5) return 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-400';
-        if (currentStock < reorderPoint) return 'bg-orange-100 text-orange-800 dark:bg-orange-900/20 dark:text-orange-400';
-        return 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400';
-    };
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Economic Order Quantity and safety stock recommendations</p>
-                </div>
-            </div>
-            
-            {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Items</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{eoqData.length}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Items Needing Orders</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{eoqData.filter(item => item.recommendedOrderQty > 0).length}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Recommended Orders</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {eoqData.reduce((sum, item) => sum + (item.recommendedOrderQty > 0 ? 1 : 0), 0)}
-                    </div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Value of Orders</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {formatCurrency(eoqData.reduce((sum, item) => sum + (item.recommendedOrderQty * item.variant.costPrice), 0))}
-                    </div>
-                </div>
-            </div>
-            
-            {/* EOQ & Safety Stock Table */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Inventory Optimization Recommendations</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">Sorted by annual demand (highest first)</p>
-                </div>
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left">
-                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                            <tr>
-                                <th className="p-4">Product</th>
-                                <th className="p-4">Variant</th>
-                                <th className="p-4 text-right">Annual Demand</th>
-                                <th className="p-4 text-right">Current Stock</th>
-                                <th className="p-4 text-right">EOQ</th>
-                                <th className="p-4 text-right">Safety Stock</th>
-                                <th className="p-4 text-right">Reorder Point</th>
-                                <th className="p-4 text-right">Recommended Order</th>
-                                <th className="p-4 text-center">Status</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {eoqData.length > 0 ? (
-                                eoqData.map((item, index) => (
-                                    <tr key={`${item.product.id}-${item.variant.id}`} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                        <td className="p-4 font-medium">{item.product.name}</td>
-                                        <td className="p-4">
-                                            <div>{item.variant.name}</div>
-                                            <div className="text-xs text-slate-500">{item.variant.sku || 'No SKU'}</div>
-                                        </td>
-                                        <td className="p-4 text-right">{Math.ceil(item.annualDemand)}</td>
-                                        <td className="p-4 text-right font-bold">{item.currentStock}</td>
-                                        <td className="p-4 text-right">{item.eoq}</td>
-                                        <td className="p-4 text-right">{item.safetyStock}</td>
-                                        <td className="p-4 text-right">{item.reorderPoint}</td>
-                                        <td className="p-4 text-right font-bold text-indigo-600 dark:text-indigo-400">{item.recommendedOrderQty > 0 ? item.recommendedOrderQty : '-'}</td>
-                                        <td className="p-4 text-center">
-                                            <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getStockStatusClass(item.currentStock, item.reorderPoint)}`}>
-                                                {item.currentStock < item.reorderPoint * 0.5 ? 'Critical' : 
-                                                 item.currentStock < item.reorderPoint ? 'Low' : 'Adequate'}
-                                            </span>
-                                        </td>
-                                    </tr>
-                                ))
-                            ) : (
-                                <tr>
-                                    <td colSpan={9} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                        No inventory items found with sales history.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-            
-            {/* EOQ Explanation */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <h3 className="font-bold text-slate-900 dark:text-white mb-4">Understanding EOQ & Safety Stock</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-                        <h4 className="font-bold text-blue-800 dark:text-blue-200 mb-2">Economic Order Quantity (EOQ)</h4>
-                        <p className="text-sm text-blue-700 dark:text-blue-300">
-                            EOQ minimizes the total costs of ordering and holding inventory. It balances the cost of placing orders with the cost of storing inventory.
-                        </p>
-                        <p className="text-xs text-blue-600 dark:text-blue-400 mt-2 font-mono">
-                            Formula: √(2DS/H) where D=Annual Demand, S=Ordering Cost, H=Holding Cost
-                        </p>
-                    </div>
-                    <div className="p-4 bg-amber-50 dark:bg-amber-900/20 rounded-lg">
-                        <h4 className="font-bold text-amber-800 dark:text-amber-200 mb-2">Safety Stock</h4>
-                        <p className="text-sm text-amber-700 dark:text-amber-300">
-                            Safety stock protects against unexpected demand surges or supply disruptions. It ensures you don't run out of stock during lead time.
-                        </p>
-                        <p className="text-xs text-amber-600 dark:text-amber-400 mt-2 font-mono">
-                            Formula: Daily Demand × Lead Time × Buffer Factor
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-// Serial Number Tracking View Component
-const SerialNumberTrackingView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { products, appSettings } = store;
-    
-    // Get all variants with serial numbers
-    const serialNumberItems = useMemo(() => {
-        const items: {
-            product: Product;
-            variant: ProductVariant;
-            serialNumber: string;
-            currentStock: number;
-        }[] = [];
-        
-        products.forEach(product => {
-            product.variants.forEach(variant => {
-                if (variant.serialNumber) {
-                    items.push({
-                        product,
-                        variant,
-                        serialNumber: variant.serialNumber,
-                        currentStock: (variant?.individualItems && variant?.availableItems ? variant.availableItems.length : variant.quantity)
-                    });
-                }
-            });
-        });
-        
-        // Sort by product name and then by serial number
-        return items.sort((a, b) => {
-            if (a.product.name !== b.product.name) {
-                return a.product.name.localeCompare(b.product.name);
-            }
-            return a.serialNumber.localeCompare(b.serialNumber);
-        });
-    }, [products]);
-    
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        return `${getCurrencyConfigFromSettings(appSettings).symbol}${amount.toLocaleString(undefined, {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        })}`;
-    };
-    
-    // Get stock status for styling
-    const getStockStatusClass = (currentStock: number) => {
-        if (currentStock === 0) return 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-400';
-        if (currentStock === 1) return 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400';
-        return 'bg-amber-100 text-amber-800 dark:bg-amber-900/20 dark:text-amber-400';
-    };
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Track individual items by their serial numbers</p>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400">Total Tracked Items</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{serialNumberItems.length}</div>
-                </div>
-            </div>
-            
-            {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Unique Products</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {[...new Set(serialNumberItems.map(item => item.product.id))].length}
-                    </div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">In Stock</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {serialNumberItems.filter(item => item.currentStock > 0).length}
-                    </div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Out of Stock</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {serialNumberItems.filter(item => item.currentStock === 0).length}
-                    </div>
-                </div>
-            </div>
-            
-            {/* Serial Number Items Table */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Tracked Items</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">All items with assigned serial numbers</p>
-                </div>
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left">
-                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                            <tr>
-                                <th className="p-4">Product</th>
-                                <th className="p-4">Variant</th>
-                                <th className="p-4">Serial Number</th>
-                                <th className="p-4 text-center">Current Stock</th>
-                                <th className="p-4 text-right">Value</th>
-                                <th className="p-4 text-center">Status</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {serialNumberItems.length > 0 ? (
-                                serialNumberItems.map((item, index) => (
-                                    <tr key={`${item.product.id}-${item.variant.id}-${item.serialNumber}`} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                        <td className="p-4 font-medium">{item.product.name}</td>
-                                        <td className="p-4">
-                                            <div>{item.variant.name}</div>
-                                            <div className="text-xs text-slate-500">{item.variant.sku || 'No SKU'}</div>
-                                        </td>
-                                        <td className="p-4 font-mono text-sm">{item.serialNumber}</td>
-                                        <td className="p-4 text-center font-bold">{item.currentStock}</td>
-                                        <td className="p-4 text-right">
-                                            {formatCurrency(item.currentStock * item.variant.costPrice)}
-                                        </td>
-                                        <td className="p-4 text-center">
-                                            <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getStockStatusClass(item.currentStock)}`}>
-                                                {item.currentStock === 0 ? 'Out of Stock' : 
-                                                 item.currentStock === 1 ? 'In Stock' : 'Multiple'}
-                                            </span>
-                                        </td>
-                                    </tr>
-                                ))
-                            ) : (
-                                <tr>
-                                    <td colSpan={6} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                        No items with serial numbers found. Add serial numbers to product variants to track them here.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-            
-            {/* Instructions */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <h3 className="font-bold text-slate-900 dark:text-white mb-4">How to Track Items by Serial Number</h3>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-                        <h4 className="font-bold text-blue-800 dark:text-blue-200 mb-2">1. Add Serial Numbers</h4>
-                        <p className="text-sm text-blue-700 dark:text-blue-300">
-                            Go to the product details and add serial numbers to variants in the Stock tab.
-                        </p>
-                    </div>
-                    <div className="p-4 bg-amber-50 dark:bg-amber-900/20 rounded-lg">
-                        <h4 className="font-bold text-amber-800 dark:text-amber-200 mb-2">2. Monitor Stock</h4>
-                        <p className="text-sm text-amber-700 dark:text-amber-300">
-                            Track individual items by their serial numbers to monitor availability.
-                        </p>
-                    </div>
-                    <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg">
-                        <h4 className="font-bold text-green-800 dark:text-green-200 mb-2">3. Prevent Loss</h4>
-                        <p className="text-sm text-green-700 dark:text-green-300">
-                            Use serial number tracking for high-value items to prevent theft or loss.
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-// Inventory Aging Report View Component
-const InventoryAgingView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { products, appSettings, currentBranchId } = store;
-    
-    // Calculate inventory aging data
-    const agingData = useMemo(() => {
-        const items: {
-            product: Product;
-            variant: ProductVariant;
-            currentStock: number;
-            ageInDays: number;
-            ageCategory: '0-30' | '31-60' | '61-90' | '91-180' | '181+';
-            value: number;
-            turnoverRate?: number;
-        }[] = [];
-        
-        const today = new Date();
-        
-        products.forEach(product => {
-            product.variants.forEach(variant => {
-                // Use product creation date or a default date if not available
-                const createdDate = product.createdAt ? new Date(product.createdAt) : new Date(product.id); // Fallback to ID for date
-                const ageInDays = Math.ceil((today.getTime() - createdDate.getTime()) / (1000 * 60 * 60 * 24));
-                
-                // Determine age category
-                let ageCategory: '0-30' | '31-60' | '61-90' | '91-180' | '181+' = '181+';
-                if (ageInDays <= 30) {
-                    ageCategory = '0-30';
-                } else if (ageInDays <= 60) {
-                    ageCategory = '31-60';
-                } else if (ageInDays <= 90) {
-                    ageCategory = '61-90';
-                } else if (ageInDays <= 180) {
-                    ageCategory = '91-180';
-                }
-                
-                const currentStock = currentBranchId === 'all' ? 
-                    (variant?.individualItems && variant?.availableItems ? variant.availableItems.length : variant.quantity) : 
-                    (variant.branchStock?.[currentBranchId] || 0);
-                const value = currentStock * variant.costPrice;
-                
-                // Only include items with stock
-                if (currentStock > 0) {
-                    items.push({
-                        product,
-                        variant,
-                        currentStock,
-                        ageInDays,
-                        ageCategory,
-                        value
-                    });
-                }
-            });
-        });
-        
-        // Sort by age (oldest first)
-        return items.sort((a, b) => b.ageInDays - a.ageInDays);
-    }, [products, currentBranchId]);
-    
-    // Calculate aging summary
-    const agingSummary = useMemo(() => {
-        const summary: Record<string, { count: number; value: number; items: number }> = {
-            '0-30': { count: 0, value: 0, items: 0 },
-            '31-60': { count: 0, value: 0, items: 0 },
-            '61-90': { count: 0, value: 0, items: 0 },
-            '91-180': { count: 0, value: 0, items: 0 },
-            '181+': { count: 0, value: 0, items: 0 }
-        };
-        
-        agingData.forEach(item => {
-            summary[item.ageCategory].count += 1;
-            summary[item.ageCategory].value += item.value;
-            summary[item.ageCategory].items += item.currentStock;
-        });
-        
-        return summary;
-    }, [agingData]);
-    
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        return `${getCurrencyConfigFromSettings(appSettings).symbol}${amount.toLocaleString(undefined, {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        })}`;
-    };
-    
-    // Get age category color
-    const getAgeCategoryColor = (ageCategory: string) => {
-        switch (ageCategory) {
-            case '0-30': return 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400';
-            case '31-60': return 'bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-400';
-            case '61-90': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-400';
-            case '91-180': return 'bg-orange-100 text-orange-800 dark:bg-orange-900/20 dark:text-orange-400';
-            case '181+': return 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-400';
-            default: return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300';
-        }
-    };
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Track slow-moving inventory by age categories</p>
-                </div>
-            </div>
-            
-            {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">0-30 Days</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{agingSummary['0-30'].count}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{formatCurrency(agingSummary['0-30'].value)}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">31-60 Days</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{agingSummary['31-60'].count}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{formatCurrency(agingSummary['31-60'].value)}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">61-90 Days</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{agingSummary['61-90'].count}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{formatCurrency(agingSummary['61-90'].value)}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">91-180 Days</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{agingSummary['91-180'].count}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{formatCurrency(agingSummary['91-180'].value)}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">181+ Days</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{agingSummary['181+'].count}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{formatCurrency(agingSummary['181+'].value)}</div>
-                </div>
-            </div>
-            
-            {/* Aging Distribution Chart */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <h3 className="font-bold text-slate-900 dark:text-white mb-4">Inventory Age Distribution</h3>
-                <div className="space-y-3">
-                    {Object.entries(agingSummary).map(([category, data]) => {
-                        // Calculate total value with proper typing
-                        let totalValue = 0;
-                        Object.values(agingSummary).forEach(cat => {
-                            totalValue += (cat as { count: number; value: number; items: number }).value;
-                        });
-                        
-                        const typedData = data as { count: number; value: number; items: number };
-                        const percentage = totalValue > 0 ? (typedData.value / totalValue) * 100 : 0;
-                        
-                        return (
-                            <div key={category} className="space-y-1">
-                                <div className="flex justify-between text-sm">
-                                    <span className="font-medium">{category} days</span>
-                                    <span>{formatCurrency(typedData.value)} ({percentage.toFixed(1)}%)</span>
-                                </div>
-                                <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-2">
-                                    <div 
-                                        className={`h-2 rounded-full ${getAgeCategoryColor(category)}`.replace('text-', 'bg-').replace('dark:bg-', 'dark:bg-')}
-                                        style={{ width: `${percentage}%` }}
-                                    ></div>
-                                </div>
-                            </div>
-                        );
-                    })}
-                </div>
-            </div>
-            
-            {/* Aging Details Table */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Inventory Items by Age</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">{agingData.length} items found</p>
-                </div>
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left">
-                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                            <tr>
-                                <th className="p-4">Product</th>
-                                <th className="p-4">Variant</th>
-                                <th className="p-4 text-center">Current Stock</th>
-                                <th className="p-4 text-center">Age (Days)</th>
-                                <th className="p-4 text-center">Age Category</th>
-                                <th className="p-4 text-right">Value</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {agingData.length > 0 ? (
-                                agingData.map((item, index) => (
-                                    <tr key={`${item.product.id}-${item.variant.id}`} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                        <td className="p-4 font-medium">{item.product.name}</td>
-                                        <td className="p-4">
-                                            <div>{item.variant.name}</div>
-                                            <div className="text-xs text-slate-500">{item.variant.sku || 'No SKU'}</div>
-                                        </td>
-                                        <td className="p-4 text-center">{item.currentStock}</td>
-                                        <td className="p-4 text-center font-bold">{item.ageInDays}</td>
-                                        <td className="p-4 text-center">
-                                            <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getAgeCategoryColor(item.ageCategory)}`}>
-                                                {item.ageCategory} days
-                                            </span>
-                                        </td>
-                                        <td className="p-4 text-right">{formatCurrency(item.value)}</td>
-                                    </tr>
-                                ))
-                            ) : (
-                                <tr>
-                                    <td colSpan={6} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                        No inventory items found.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-            
-            {/* Recommendations */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <h3 className="font-bold text-slate-900 dark:text-white mb-4">Recommendations</h3>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="p-4 bg-red-50 dark:bg-red-900/20 rounded-lg">
-                        <h4 className="font-bold text-red-800 dark:text-red-200 mb-2">Review Long-term Stock</h4>
-                        <p className="text-sm text-red-700 dark:text-red-300">
-                            Items over 180 days old may need promotional pricing or special attention to move inventory.
-                        </p>
-                    </div>
-                    <div className="p-4 bg-orange-50 dark:bg-orange-900/20 rounded-lg">
-                        <h4 className="font-bold text-orange-800 dark:text-orange-200 mb-2">Monitor Medium-term Items</h4>
-                        <p className="text-sm text-orange-700 dark:text-orange-300">
-                            Items aged 90-180 days should be tracked closely to prevent them from becoming obsolete.
-                        </p>
-                    </div>
-                    <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg">
-                        <h4 className="font-bold text-green-800 dark:text-green-200 mb-2">Healthy Rotation</h4>
-                        <p className="text-sm text-green-700 dark:text-green-300">
-                            Items under 60 days indicate good inventory turnover. Maintain current practices.
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-// Inventory Audit Trail View Component
-const AuditTrailView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { inventoryLogs, products, branches, currentBranchId } = store;
-    
-    // Enrich inventory logs with product, variant, and branch information
-    const enrichedLogs = useMemo(() => {
-        // Create indexed maps for faster lookups
-        const productMap = new Map(products.map(p => [p.id, p]));
-        const branchMap = new Map(branches.map(b => [b.id, b]));
-        
-        return inventoryLogs
-            .filter(log => currentBranchId === 'all' || log.branchId === currentBranchId)
-            .map(log => {
-                const product = productMap.get(log.productId);
-                const variant = product?.variants.find(v => v.id === log.variantId);
-                const branch = branchMap.get(log.branchId);
-                // Note: The current InventoryLog type doesn't have a userId field
-                // This would need to be added to track which user performed the action
-                
-                return {
-                    ...log,
-                    productName: product?.name || 'Unknown Product',
-                    category: product?.category || 'Unknown',
-                    variantName: variant ? `${variant.name} (${variant.sku || 'No SKU'})` : 'Unknown Variant',
-                    variantSku: variant?.sku || '',
-                    branchName: branch?.name || 'Unknown Branch',
-                    userName: 'System', // Placeholder since userId is not in the current InventoryLog type
-                    costPrice: variant?.costPrice || 0,
-                    salePrice: variant?.salePrice || 0
-                };
-            })
-            .sort((a, b) => b.date.getTime() - a.date.getTime());
-    }, [inventoryLogs, products, branches, currentBranchId]);
-    
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        return `${getCurrencyConfigFromSettings(store.appSettings).symbol}${amount.toLocaleString(undefined, {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        })}`;
-    };
-    
-    // Get type badge styling
-    const getTypeBadgeClass = (type: string) => {
-        switch (type) {
-            case 'Sale': return 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-400';
-            case 'Return': return 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400';
-            case 'Shipment': return 'bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-400';
-            case 'Adjustment': return 'bg-purple-100 text-purple-800 dark:bg-purple-900/20 dark:text-purple-400';
-            case 'Damage': return 'bg-orange-100 text-orange-800 dark:bg-orange-900/20 dark:text-orange-400';
-            default: return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300';
-        }
-    };
-    
-    // Calculate summary statistics
-    const summaryStats = useMemo(() => {
-        const stats = {
-            totalTransactions: enrichedLogs.length,
-            totalQuantityIn: 0,
-            totalQuantityOut: 0,
-            totalValueIn: 0,
-            totalValueOut: 0,
-            uniqueProducts: new Set(enrichedLogs.map(log => log.productId)).size,
-            uniqueBranches: new Set(enrichedLogs.map(log => log.branchId)).size
-        };
-        
-        enrichedLogs.forEach(log => {
-            if (log.quantityChange > 0) {
-                stats.totalQuantityIn += log.quantityChange;
-                stats.totalValueIn += log.quantityChange * log.costPrice;
-            } else {
-                stats.totalQuantityOut -= log.quantityChange;
-                stats.totalValueOut -= log.quantityChange * log.costPrice;
-            }
-        });
-        
-        return stats;
-    }, [enrichedLogs]);
-    
-    // Filter states
-    const [searchTerm, setSearchTerm] = useState('');
-    const [filterType, setFilterType] = useState('All');
-    const [filterBranch, setFilterBranch] = useState('All');
-    
-    // Filtered logs
-    const filteredLogs = useMemo(() => {
-        return enrichedLogs.filter(log => {
-            const matchesSearch = log.productName.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                                log.variantSku.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                                log.userName.toLowerCase().includes(searchTerm.toLowerCase());
-            const matchesType = filterType === 'All' || log.type === filterType;
-            const matchesBranch = filterBranch === 'All' || log.branchId === filterBranch;
-            
-            return matchesSearch && matchesType && matchesBranch;
-        });
-    }, [enrichedLogs, searchTerm, filterType, filterBranch]);
-    
-    // Helper function for CSV export
-    const escapeCsvCell = (cell: any) => {
-        if (cell === null || cell === undefined) return '';
-        const str = String(cell);
-        // Escape quotes by doubling them, then wrap in quotes if needed
-        if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-            return `"${str.replace(/"/g, '""')}"`;
-        }
-        return str;
-    };
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Complete history of all inventory transactions</p>
-                </div>
-            </div>
-            
-            {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-4">
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Transactions</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{summaryStats.totalTransactions}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Items In</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{summaryStats.totalQuantityIn}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{formatCurrency(summaryStats.totalValueIn)}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Items Out</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{summaryStats.totalQuantityOut}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{formatCurrency(summaryStats.totalValueOut)}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Unique Products</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{summaryStats.uniqueProducts}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Branches</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{summaryStats.uniqueBranches}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Net Change</div>
-                    <div className="text-xl font-bold text-slate-900 dark:text-white">{summaryStats.totalQuantityIn - summaryStats.totalQuantityOut}</div>
-                </div>
-            </div>
-            
-            {/* Filters */}
-            <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 grid grid-cols-1 md:grid-cols-4 gap-4">
-                <input 
-                    type="text" 
-                    placeholder="Search product, SKU, or user..." 
-                    value={searchTerm} 
-                    onChange={e => setSearchTerm(e.target.value)} 
-                    className="input-field" 
-                />
-                <select 
-                    value={filterType} 
-                    onChange={e => setFilterType(e.target.value)} 
-                    className="input-field"
-                >
-                    <option value="All">All Transaction Types</option>
-                    <option value="Sale">Sale</option>
-                    <option value="Return">Return</option>
-                    <option value="Shipment">Shipment</option>
-                    <option value="Adjustment">Adjustment</option>
-                    <option value="Damage">Damage</option>
-                </select>
-                <select 
-                    value={filterBranch} 
-                    onChange={e => setFilterBranch(e.target.value)} 
-                    className="input-field"
-                >
-                    <option value="All">All Branches</option>
-                    {branches.map(branch => (
-                        <option key={branch.id} value={branch.id}>{branch.name}</option>
-                    ))}
-                </select>
-                <button 
-                    onClick={() => {
-                        setSearchTerm('');
-                        setFilterType('All');
-                        setFilterBranch('All');
-                    }}
-                    className="btn btn-secondary"
-                >
-                    Clear Filters
-                </button>
-            </div>
-            
-            {/* Audit Trail Table */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Transaction History</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">{filteredLogs.length} transactions found</p>
-                </div>
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300">
-                            <tr>
-                                <th className="p-3">Date & Time</th>
-                                <th className="p-3">Product</th>
-                                <th className="p-3">Variant</th>
-                                <th className="p-3">Branch</th>
-                                <th className="p-3">User</th>
-                                <th className="p-3">Type</th>
-                                <th className="p-3 text-center">Quantity</th>
-                                <th className="p-3 text-right">Value</th>
-                                <th className="p-3">Notes</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {filteredLogs.length > 0 ? filteredLogs.map(log => (
-                                <tr key={log.id} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                    <td className="p-3 whitespace-nowrap text-slate-600 dark:text-slate-400">
-                                        {log.date.toLocaleDateString()}<br/>
-                                        <span className="text-xs">{log.date.toLocaleTimeString()}</span>
-                                    </td>
-                                    <td className="p-3 font-medium">{log.productName}</td>
-                                    <td className="p-3">
-                                        <div>{log.variantName}</div>
-                                        <div className="text-xs text-slate-500">{log.category}</div>
-                                    </td>
-                                    <td className="p-3 text-slate-600 dark:text-slate-400">{log.branchName}</td>
-                                    <td className="p-3 text-slate-600 dark:text-slate-400">{log.userName}</td>
-                                    <td className="p-3">
-                                        <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getTypeBadgeClass(log.type)}`}>
-                                            {log.type}
-                                        </span>
-                                    </td>
-                                    <td className={`p-3 text-center font-bold ${log.quantityChange > 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                                        {log.quantityChange > 0 ? '+' : ''}{log.quantityChange}
-                                    </td>
-                                    <td className={`p-3 text-right ${log.quantityChange > 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                                        {formatCurrency(Math.abs(log.quantityChange * log.costPrice))}
-                                    </td>
-                                    <td className="p-3 text-slate-500 dark:text-slate-400 max-w-xs truncate">{log.notes || '-'}</td>
-                                </tr>
-                            )) : (
-                                <tr>
-                                    <td colSpan={9} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                        No audit trail records found matching your filters.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-            
-            {/* Export Options */}
-            <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 flex flex-wrap gap-3 justify-between items-center">
-                <div className="text-sm text-slate-600 dark:text-slate-400">
-                    Showing {filteredLogs.length} of {enrichedLogs.length} transactions
-                </div>
-                <div className="flex gap-2">
-                    <button 
-                        onClick={() => {
-                            // Export to CSV functionality
-                            const headers = ['Date', 'Product', 'Variant', 'Branch', 'User', 'Type', 'Quantity Change', 'Value', 'Notes'];
-                            const rows = filteredLogs.map(log => [
-                                log.date.toISOString(),
-                                log.productName,
-                                log.variantName,
-                                log.branchName,
-                                log.userName,
-                                log.type,
-                                log.quantityChange.toString(),
-                                (Math.abs(log.quantityChange * log.costPrice)).toString(),
-                                log.notes || ''
-                            ].map(escapeCsvCell));
-                            
-                            const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-                            const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
-                            const link = document.createElement('a');
-                            link.href = URL.createObjectURL(blob);
-                            link.download = `inventory_audit_trail_${new Date().toISOString().split('T')[0]}.csv`;
-                            link.click();
-                        }}
-                        className="btn btn-secondary flex items-center gap-2"
-                    >
-                        <Icon name="download" size={16} />
-                        Export CSV
-                    </button>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-// Transfer History View Component
-const TransferHistoryView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { inventoryLogs, products, branches, currentBranchId } = store;
-    
-    // Filter and enrich transfer logs
-    const transferLogs = useMemo(() => {
-        return inventoryLogs
-            .filter(log => currentBranchId === 'all' || log.branchId === currentBranchId)
-            .filter(log => log.type === 'Adjustment' && log.notes?.includes('Transfer'))
-            .map(log => {
-                const product = products.find(p => p.id === log.productId);
-                const variant = product?.variants.find(v => v.id === log.variantId);
-                const branch = branches.find(b => b.id === log.branchId);
-                
-                // Extract transfer information from notes
-                let transferInfo = '';
-                let transferDirection = '';
-                if (log.notes?.includes('Transfer to')) {
-                    transferInfo = log.notes.replace('Transfer to ', '');
-                    transferDirection = 'Out';
-                } else if (log.notes?.includes('Transfer from')) {
-                    transferInfo = log.notes.replace('Transfer from ', '');
-                    transferDirection = 'In';
-                }
-                
-                return {
-                    ...log,
-                    productName: product?.name || 'Unknown Product',
-                    variantName: variant ? `${variant.name} (${variant.sku || 'No SKU'})` : 'Unknown Variant',
-                    branchName: branch?.name || 'Unknown Branch',
-                    transferInfo,
-                    transferDirection,
-                    costPrice: variant?.costPrice || 0
-                };
-            })
-            .sort((a, b) => b.date.getTime() - a.date.getTime());
-    }, [inventoryLogs, products, branches, currentBranchId]);
-    
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        return `${getCurrencyConfigFromSettings(store.appSettings).symbol}${amount.toLocaleString(undefined, {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        })}`;
-    };
-    
-    // Filter states
-    const [searchTerm, setSearchTerm] = useState('');
-    const [filterBranch, setFilterBranch] = useState('All');
-    
-    // Filtered logs
-    const filteredLogs = useMemo(() => {
-        return transferLogs.filter(log => {
-            const matchesSearch = log.productName.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                                log.transferInfo.toLowerCase().includes(searchTerm.toLowerCase());
-            const matchesBranch = filterBranch === 'All' || log.branchId === filterBranch;
-            
-            return matchesSearch && matchesBranch;
-        });
-    }, [transferLogs, searchTerm, filterBranch]);
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Complete history of all stock transfers between locations</p>
-                </div>
-            </div>
-            
-            {/* Filters */}
-            <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 grid grid-cols-1 md:grid-cols-3 gap-4">
-                <input 
-                    type="text" 
-                    placeholder="Search product or location..." 
-                    value={searchTerm} 
-                    onChange={e => setSearchTerm(e.target.value)} 
-                    className="input-field" 
-                />
-                <select 
-                    value={filterBranch} 
-                    onChange={e => setFilterBranch(e.target.value)} 
-                    className="input-field"
-                >
-                    <option value="All">All Branches</option>
-                    {branches.map(branch => (
-                        <option key={branch.id} value={branch.id}>{branch.name}</option>
-                    ))}
-                </select>
-                <button 
-                    onClick={() => {
-                        setSearchTerm('');
-                        setFilterBranch('All');
-                    }}
-                    className="btn btn-secondary"
-                >
-                    Clear Filters
-                </button>
-            </div>
-            
-            {/* Transfer History Table */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Transfer Records</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">{filteredLogs.length} transfers found</p>
-                </div>
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left text-sm">
-                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300">
-                            <tr>
-                                <th className="p-3">Date & Time</th>
-                                <th className="p-3">Product</th>
-                                <th className="p-3">Variant</th>
-                                <th className="p-3">Branch</th>
-                                <th className="p-3">Transfer Direction</th>
-                                <th className="p-3">Destination/Source</th>
-                                <th className="p-3 text-center">Quantity</th>
-                                <th className="p-3 text-right">Value</th>
-                                <th className="p-3">Reference</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {filteredLogs.length > 0 ? filteredLogs.map(log => (
-                                <tr key={log.id} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                    <td className="p-3 whitespace-nowrap text-slate-600 dark:text-slate-400">
-                                        {log.date.toLocaleDateString()}<br/>
-                                        <span className="text-xs">{log.date.toLocaleTimeString()}</span>
-                                    </td>
-                                    <td className="p-3 font-medium">{log.productName}</td>
-                                    <td className="p-3">{log.variantName}</td>
-                                    <td className="p-3 text-slate-600 dark:text-slate-400">{log.branchName}</td>
-                                    <td className="p-3">
-                                        <span className={`px-2 py-1 rounded-full text-xs font-semibold ${log.transferDirection === 'In' ? 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400' : 'bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-400'}`}>
-                                            {log.transferDirection}
-                                        </span>
-                                    </td>
-                                    <td className="p-3 text-slate-600 dark:text-slate-400">{log.transferInfo.split(' (#')[0]}</td>
-                                    <td className={`p-3 text-center font-bold ${log.quantityChange > 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                                        {Math.abs(log.quantityChange)}
-                                    </td>
-                                    <td className={`p-3 text-right ${log.quantityChange > 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
-                                        {formatCurrency(Math.abs(log.quantityChange * log.costPrice))}
-                                    </td>
-                                    <td className="p-3 text-slate-500 dark:text-slate-400 max-w-xs truncate">
-                                        {log.transferInfo.includes(' (#') ? log.transferInfo.split(' (#')[1].split(')')[0] : '-'}
-                                    </td>
-                                </tr>
-                            )) : (
-                                <tr>
-                                    <td colSpan={9} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                        No transfer records found matching your filters.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-// Purchase Orders View Component
-const PurchaseOrdersView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { purchaseOrders, products, appSettings, addPurchaseOrder } = store;
-    const [showAutoReorderSuggestions, setShowAutoReorderSuggestions] = useState(true);
-    
-    // Filter out archived products
-    const activeProducts = useMemo(() => {
-        return products.filter(p => p.archived !== true);
-    }, [products]);
-    
-    // Calculate items needing reorder
-    const itemsNeedingReorder = useMemo(() => {
-        const items: {
-            product: Product;
-            variant: ProductVariant;
-            currentStock: number;
-            reorderPoint: number;
-            recommendedQuantity: number;
-            supplier: string;
-        }[] = [];
-        
-        activeProducts.forEach(product => {
-            product.variants.forEach(variant => {
-                const reorderPoint = variant.reorderPoint || 10;
-                const maxStock = variant.maxStock || (reorderPoint * 3);
-                const recommendedQuantity = Math.max(0, maxStock - variant.quantity);
-                
-                if (variant.quantity <= reorderPoint && recommendedQuantity > 0) {
-                    items.push({
-                        product,
-                        variant,
-                        currentStock: (variant?.individualItems && variant?.availableItems ? variant.availableItems.length : variant.quantity),
-                        reorderPoint,
-                        recommendedQuantity,
-                        supplier: product.supplier || 'Unknown'
-                    });
-                }
-            });
-        });
-        
-        return items.sort((a, b) => (a.currentStock / a.reorderPoint) - (b.currentStock / b.reorderPoint));
-    }, [activeProducts]);
-    
-    const handleCreateAutoReorderPO = () => {
-        if (itemsNeedingReorder.length === 0) return;
-        
-        // Group items by supplier
-        const supplierGroups: Record<string, typeof itemsNeedingReorder> = {};
-        itemsNeedingReorder.forEach(item => {
-            if (!supplierGroups[item.supplier]) supplierGroups[item.supplier] = [];
-            supplierGroups[item.supplier].push(item);
-        });
-        
-        // Create a PO for each supplier
-        Object.entries(supplierGroups).forEach(([supplier, items]) => {
-            const poItems: PurchaseOrderItem[] = items.map(item => ({
-                productId: item.product.id,
-                variantId: item.variant.id,
-                productName: item.product.name,
-                variantName: item.variant.name,
-                sku: item.variant.sku,
-                quantity: item.recommendedQuantity,
-                unitCost: item.variant.costPrice,
-                totalPrice: item.recommendedQuantity * item.variant.costPrice
-            }));
-            
-            const totalAmount = poItems.reduce((sum, item) => sum + item.totalPrice, 0);
-            
-            addPurchaseOrder({
-                supplier,
-                orderDate: new Date(),
-                expectedDeliveryDate: new Date(Date.now() + (7 * 24 * 60 * 60 * 1000)), // 7 days from now
-                status: 'Draft',
-                items: poItems,
-                totalAmount,
-                notes: 'Auto-generated reorder based on reorder points',
-                createdBy: store.currentUser?.id || 'system',
-                createdAt: new Date(),
-                updatedAt: new Date()
-            });
-        });
-    };
-    
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        return `${getCurrencyConfigFromSettings(appSettings).symbol}${amount.toLocaleString(undefined, {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        })}`;
-    };
-    
-    // Format date
-    const formatDate = (date?: Date) => {
-        if (!date) return 'N/A';
-        return new Date(date).toLocaleDateString();
-    };
-    
-    // Get status badge class
-    const getStatusBadgeClass = (status: string) => {
-        switch (status) {
-            case 'Draft':
-                return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300';
-            case 'Pending':
-                return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-300';
-            case 'Confirmed':
-                return 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300';
-            case 'Received':
-                return 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300';
-            case 'Cancelled':
-                return 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300';
-            default:
-                return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300';
-        }
-    };
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Manage and track your purchase orders</p>
-                </div>
-                <div className="flex gap-3">
-                    <button 
-                        onClick={() => document.dispatchEvent(new CustomEvent('openPurchaseOrderModal'))}
-                        className="btn btn-primary flex items-center gap-2"
-                    >
-                        <Icon name="plus" size={20} />
-                        New Purchase Order
-                    </button>
-                </div>
-            </div>
-            
-            {/* Auto-Reorder Suggestions */}
-            {itemsNeedingReorder.length > 0 && (
-                <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-xl p-5">
-                    <div className="flex justify-between items-start">
-                        <div className="flex-1">
-                            <h3 className="font-bold text-blue-900 dark:text-blue-200 mb-2">Auto-Reorder Suggestions</h3>
-                            <p className="text-sm text-blue-800 dark:text-blue-300 mb-3">
-                                {itemsNeedingReorder.length} item(s) are below their reorder points. Click below to automatically create purchase orders grouped by supplier.
-                            </p>
-                            <div className="space-y-1 text-sm text-blue-700 dark:text-blue-400 mb-4">
-                                {itemsNeedingReorder.slice(0, 3).map(item => (
-                                    <div key={`${item.product.id}-${item.variant.id}`}>
-                                        • {item.product.name} ({item.variant.name}): {item.currentStock} of {item.reorderPoint} units
-                                    </div>
-                                ))}
-                                {itemsNeedingReorder.length > 3 && (
-                                    <div>• ... and {itemsNeedingReorder.length - 3} more</div>
-                                )}
-                            </div>
-                        </div>
-                        <button
-                            onClick={handleCreateAutoReorderPO}
-                            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium whitespace-nowrap ml-4"
-                        >
-                            Create Purchase Orders
-                        </button>
-                    </div>
-                </div>
-            )}
-            
-            {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Orders</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{purchaseOrders.length}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Pending Orders</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {purchaseOrders.filter(po => po.status === 'Pending').length}
-                    </div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Value</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {formatCurrency(purchaseOrders.reduce((sum, po) => sum + po.totalAmount, 0))}
-                    </div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Received Orders</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                        {purchaseOrders.filter(po => po.status === 'Received').length}
-                    </div>
-                </div>
-            </div>
-            
-            {/* Purchase Orders Table */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Recent Purchase Orders</h2>
-                </div>
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left">
-                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                            <tr>
-                                <th className="p-4">Order ID</th>
-                                <th className="p-4">Supplier</th>
-                                <th className="p-4">Date</th>
-                                <th className="p-4">Expected Delivery</th>
-                                <th className="p-4">Items</th>
-                                <th className="p-4 text-right">Total Amount</th>
-                                <th className="p-4 text-center">Status</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {purchaseOrders.length > 0 ? (
-                                [...purchaseOrders].sort((a, b) => 
-                                    new Date(b.orderDate).getTime() - new Date(a.orderDate).getTime()
-                                ).map(order => (
-                                    <tr key={order.id} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                        <td className="p-4 font-mono text-sm font-medium text-slate-900 dark:text-white">{order.id}</td>
-                                        <td className="p-4 font-medium">{order.supplier}</td>
-                                        <td className="p-4 text-slate-500 dark:text-slate-400">{formatDate(order.orderDate)}</td>
-                                        <td className="p-4 text-slate-500 dark:text-slate-400">{order.expectedDeliveryDate ? formatDate(order.expectedDeliveryDate) : 'N/A'}</td>
-                                        <td className="p-4">{order.items.length} items</td>
-                                        <td className="p-4 text-right font-bold text-slate-900 dark:text-white">{formatCurrency(order.totalAmount)}</td>
-                                        <td className="p-4 text-center">
-                                            <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${getStatusBadgeClass(order.status)}`}>
-                                                {order.status}
-                                            </span>
-                                        </td>
-                                    </tr>
-                                ))
-                            ) : (
-                                <tr>
-                                    <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                        No purchase orders found. Create your first purchase order to get started.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-// Demand Forecasting View Component
-const DemandForecastingView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { products, sales, appSettings } = store;
-    
-    // Calculate demand forecasting data using linear regression
-    const forecastData = useMemo(() => {
-        const forecasts: {
-            product: Product;
-            variant: ProductVariant;
-            historicalData: { date: Date; quantity: number }[];
-            forecastNext30Days: number;
-            forecastNext90Days: number;
-            trend: 'increasing' | 'decreasing' | 'stable';
-            confidence: number;
-            seasonalFactors: Record<string, number>; // Month-based seasonal factors
-        }[] = [];
-        
-        products.forEach(product => {
-            product.variants.forEach(variant => {
-                // Get sales history for this variant
-                const variantSales = sales
-                    .filter(sale => sale.items.some(item => item.id === variant.id))
-                    .sort((a, b) => a.date.getTime() - b.date.getTime());
-                
-                if (variantSales.length === 0) return;
-                
-                // Prepare historical data
-                const historicalData: { date: Date; quantity: number }[] = [];
-                const monthlySales: Record<string, number> = {};
-                
-                variantSales.forEach(sale => {
-                    const items = sale.items.filter(item => item.id === variant.id);
-                    const quantity = items.reduce((sum, item) => sum + item.cartQuantity, 0);
-                    
-                    historicalData.push({
-                        date: sale.date,
-                        quantity
-                    });
-                    
-                    // Group by month for seasonal analysis
-                    const monthKey = `${sale.date.getFullYear()}-${sale.date.getMonth()}`;
-                    monthlySales[monthKey] = (monthlySales[monthKey] || 0) + quantity;
-                });
-                
-                // Calculate seasonal factors
-                const seasonalFactors: Record<string, number> = {};
-                const monthlyAverages: number[] = Object.values(monthlySales);
-                const overallAverage = monthlyAverages.reduce((sum, val) => sum + val, 0) / monthlyAverages.length || 1;
-                
-                Object.keys(monthlySales).forEach(monthKey => {
-                    seasonalFactors[monthKey] = monthlySales[monthKey] / overallAverage;
-                });
-                
-                // Linear regression for trend analysis
-                if (historicalData.length > 1) {
-                    // Prepare data for linear regression
-                    const n = historicalData.length;
-                    let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
-                    
-                    historicalData.forEach((data, index) => {
-                        const x = index; // Use index as x value
-                        const y = data.quantity;
-                        sumX += x;
-                        sumY += y;
-                        sumXY += x * y;
-                        sumXX += x * x;
-                    });
-                    
-                    // Calculate slope and intercept
-                    const slope = (n * sumXY - sumX * sumY) / (n * sumXX - sumX * sumX);
-                    const intercept = (sumY - slope * sumX) / n;
-                    
-                    // Forecast for next 30 and 90 days
-                    const lastDataPointIndex = historicalData.length - 1;
-                    const forecastNext30Days = Math.max(0, Math.round(slope * (lastDataPointIndex + 30) + intercept));
-                    const forecastNext90Days = Math.max(0, Math.round(slope * (lastDataPointIndex + 90) + intercept));
-                    
-                    // Determine trend
-                    let trend: 'increasing' | 'decreasing' | 'stable' = 'stable';
-                    if (Math.abs(slope) > 0.1) {
-                        trend = slope > 0 ? 'increasing' : 'decreasing';
-                    }
-                    
-                    // Calculate confidence based on R-squared value
-                    let ssTot = 0, ssRes = 0;
-                    const meanY = sumY / n;
-                    
-                    historicalData.forEach((data, index) => {
-                        const predictedY = slope * index + intercept;
-                        ssTot += Math.pow(data.quantity - meanY, 2);
-                        ssRes += Math.pow(data.quantity - predictedY, 2);
-                    });
-                    
-                    const rSquared = 1 - (ssRes / ssTot);
-                    const confidence = Math.max(0, Math.min(100, Math.round(rSquared * 100)));
-                    
-                    forecasts.push({
-                        product,
-                        variant,
-                        historicalData,
-                        forecastNext30Days,
-                        forecastNext90Days,
-                        trend,
-                        confidence,
-                        seasonalFactors
-                    });
-                } else {
-                    // Simple average for products with limited history
-                    const avgQuantity = historicalData.reduce((sum, data) => sum + data.quantity, 0) / historicalData.length;
-                    forecasts.push({
-                        product,
-                        variant,
-                        historicalData,
-                        forecastNext30Days: Math.round(avgQuantity * 30),
-                        forecastNext90Days: Math.round(avgQuantity * 90),
-                        trend: 'stable',
-                        confidence: 50, // Low confidence due to limited data
-                        seasonalFactors
-                    });
-                }
-            });
-        });
-        
-        // Sort by confidence (highest first)
-        return forecasts.sort((a, b) => b.confidence - a.confidence);
-    }, [products, sales]);
-    
-    // Format currency
-    const formatCurrency = (amount: number) => {
-        return `${getCurrencyConfigFromSettings(appSettings).symbol}${amount.toLocaleString(undefined, {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        })}`;
-    };
-    
-    // Get trend indicator
-    const getTrendIndicator = (trend: 'increasing' | 'decreasing' | 'stable') => {
-        switch (trend) {
-            case 'increasing': return '↑';
-            case 'decreasing': return '↓';
-            case 'stable': return '→';
-            default: return '';
-        }
-    };
-    
-    // Get trend class
-    const getTrendClass = (trend: 'increasing' | 'decreasing' | 'stable') => {
-        switch (trend) {
-            case 'increasing': return 'text-green-600 dark:text-green-400';
-            case 'decreasing': return 'text-red-600 dark:text-red-400';
-            case 'stable': return 'text-slate-600 dark:text-slate-400';
-            default: return 'text-slate-600 dark:text-slate-400';
-        }
-    };
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Predictive analytics for inventory planning</p>
-                </div>
-            </div>
-            
-            {/* Summary Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Products</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{forecastData.length}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">High Confidence</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{forecastData.filter(f => f.confidence > 80).length}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Increasing Demand</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{forecastData.filter(f => f.trend === 'increasing').length}</div>
-                </div>
-                <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Decreasing Demand</div>
-                    <div className="text-2xl font-bold text-slate-900 dark:text-white">{forecastData.filter(f => f.trend === 'decreasing').length}</div>
-                </div>
-            </div>
-            
-            {/* Forecasting Table */}
-            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-                <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Demand Forecasts</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400">Sorted by confidence level</p>
-                </div>
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left">
-                        <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                            <tr>
-                                <th className="p-4">Product</th>
-                                <th className="p-4">Variant</th>
-                                <th className="p-4 text-right">Historical Sales</th>
-                                <th className="p-4 text-right">30-Day Forecast</th>
-                                <th className="p-4 text-right">90-Day Forecast</th>
-                                <th className="p-4 text-center">Trend</th>
-                                <th className="p-4 text-center">Confidence</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {forecastData.length > 0 ? (
-                                forecastData.map((forecast, index) => (
-                                    <tr key={`${forecast.product.id}-${forecast.variant.id}`} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                        <td className="p-4 font-medium">{forecast.product.name}</td>
-                                        <td className="p-4">
-                                            <div>{forecast.variant.name}</div>
-                                            <div className="text-xs text-slate-500">{forecast.variant.sku || 'No SKU'}</div>
-                                        </td>
-                                        <td className="p-4 text-right">{forecast.historicalData.reduce((sum, data) => sum + data.quantity, 0)}</td>
-                                        <td className="p-4 text-right font-bold text-indigo-600 dark:text-indigo-400">{forecast.forecastNext30Days}</td>
-                                        <td className="p-4 text-right font-bold text-indigo-600 dark:text-indigo-400">{forecast.forecastNext90Days}</td>
-                                        <td className="p-4 text-center">
-                                            <span className={`font-bold ${getTrendClass(forecast.trend)}`}>
-                                                {getTrendIndicator(forecast.trend)} {forecast.trend.charAt(0).toUpperCase() + forecast.trend.slice(1)}
-                                            </span>
-                                        </td>
-                                        <td className="p-4 text-center">
-                                            <div className="flex items-center justify-center">
-                                                <div className="w-16 bg-slate-200 dark:bg-slate-700 rounded-full h-2">
-                                                    <div 
-                                                        className={`h-2 rounded-full ${
-                                                            forecast.confidence > 80 ? 'bg-green-500' : 
-                                                            forecast.confidence > 60 ? 'bg-yellow-500' : 'bg-red-500'
-                                                        }`} 
-                                                        style={{ width: `${forecast.confidence}%` }}
-                                                    ></div>
-                                                </div>
-                                                <span className="ml-2 text-sm font-medium">{forecast.confidence}%</span>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))
-                            ) : (
-                                <tr>
-                                    <td colSpan={7} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                        No products with sufficient sales history for forecasting.
-                                    </td>
-                                </tr>
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-            
-            {/* Forecasting Explanation */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <h3 className="font-bold text-slate-900 dark:text-white mb-4">Understanding Demand Forecasting</h3>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                    <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-                        <h4 className="font-bold text-blue-800 dark:text-blue-200 mb-2">Linear Regression</h4>
-                        <p className="text-sm text-blue-700 dark:text-blue-300">
-                            Uses historical sales data to predict future demand trends. The algorithm calculates the best-fit line through historical data points.
-                        </p>
-                    </div>
-                    <div className="p-4 bg-amber-50 dark:bg-amber-900/20 rounded-lg">
-                        <h4 className="font-bold text-amber-800 dark:text-amber-200 mb-2">Confidence Levels</h4>
-                        <p className="text-sm text-amber-700 dark:text-amber-300">
-                            Indicates how reliable the forecast is based on historical data consistency. Higher confidence means more reliable predictions.
-                        </p>
-                    </div>
-                    <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg">
-                        <h4 className="font-bold text-green-800 dark:text-green-200 mb-2">Seasonal Factors</h4>
-                        <p className="text-sm text-green-700 dark:text-green-300">
-                            Accounts for recurring patterns in sales data, such as higher demand during certain months or seasons.
-                        </p>
-                    </div>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-// Quality Control View Component
-const QualityControlView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { products, addQualityCheckpoint, updateQualityCheckpoint, removeQualityCheckpoint, currentUser } = store;
-    const [selectedProductId, setSelectedProductId] = useState<string>('');
-    const [selectedVariantId, setSelectedVariantId] = useState<string>('');
-    const [isModalOpen, setIsModalOpen] = useState(false);
-    const [editingCheckpoint, setEditingCheckpoint] = useState<QualityCheckpoint | null>(null);
-    const [formData, setFormData] = useState<Omit<QualityCheckpoint, 'id'>>({
-        name: '',
-        description: '',
-        required: false,
-        completed: false,
-        notes: ''
-    });
-
-    const selectedProduct = useMemo(() => 
-        products.find(p => p.id === selectedProductId) || null, 
-        [products, selectedProductId]
-    );
-
-    const selectedVariant = useMemo(() => 
-        selectedProduct?.variants.find(v => v.id === selectedVariantId) || null,
-        [selectedProduct, selectedVariantId]
-    );
-
-    const qualityCheckpoints = useMemo(() => 
-        selectedVariant?.qualityCheckpoints || [], 
-        [selectedVariant]
-    );
-
-    const handleProductChange = (productId: string) => {
-        setSelectedProductId(productId);
-        setSelectedVariantId('');
-    };
-
-    const handleVariantChange = (variantId: string) => {
-        setSelectedVariantId(variantId);
-    };
-
-    const handleAddCheckpoint = () => {
-        setEditingCheckpoint(null);
-        setFormData({
-            name: '',
-            description: '',
-            required: false,
-            completed: false,
-            notes: ''
-        });
-        setIsModalOpen(true);
-    };
-
-    const handleEditCheckpoint = (checkpoint: QualityCheckpoint) => {
-        setEditingCheckpoint(checkpoint);
-        setFormData({
-            name: checkpoint.name,
-            description: checkpoint.description || '',
-            required: checkpoint.required,
-            completed: checkpoint.completed,
-            notes: checkpoint.notes || ''
-        });
-        setIsModalOpen(true);
-    };
-
-    const handleSaveCheckpoint = () => {
-        if (!selectedProductId || !selectedVariantId) return;
-
-        if (editingCheckpoint) {
-            // Update existing checkpoint
-            updateQualityCheckpoint(
-                selectedProductId, 
-                selectedVariantId, 
-                editingCheckpoint.id, 
-                formData
-            );
-        } else {
-            // Add new checkpoint
-            addQualityCheckpoint(selectedProductId, selectedVariantId, formData);
-        }
-
-        setIsModalOpen(false);
-        setEditingCheckpoint(null);
-    };
-
-    const handleDeleteCheckpoint = (checkpointId: string) => {
-        if (!selectedProductId || !selectedVariantId) return;
-        
-        if (window.confirm('Are you sure you want to delete this quality checkpoint?')) {
-            removeQualityCheckpoint(selectedProductId, selectedVariantId, checkpointId);
-        }
-    };
-
-    const handleToggleCompletion = (checkpointId: string, completed: boolean) => {
-        if (!selectedProductId || !selectedVariantId) return;
-        
-        updateQualityCheckpoint(
-            selectedProductId, 
-            selectedVariantId, 
-            checkpointId, 
-            {
-                completed,
-                completedBy: completed ? currentUser?.name : undefined,
-                completedDate: completed ? new Date() : undefined
-            }
-        );
-    };
-
-    const getCompletionStatusClass = (completed: boolean) => {
-        return completed 
-            ? 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400' 
-            : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-400';
-    };
-
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Manage quality checkpoints for your inventory items</p>
-                </div>
-            </div>
-
-            {/* Product and Variant Selection */}
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <div>
-                        <label className="block text-sm font-medium mb-2">Select Product</label>
-                        <select
-                            value={selectedProductId}
-                            onChange={(e) => handleProductChange(e.target.value)}
-                            className="input-field w-full"
-                        >
-                            <option value="">Choose a product</option>
-                            {products.map(product => (
-                                <option key={product.id} value={product.id}>
-                                    {product.name}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-                    
-                    <div>
-                        <label className="block text-sm font-medium mb-2">Select Variant</label>
-                        <select
-                            value={selectedVariantId}
-                            onChange={(e) => handleVariantChange(e.target.value)}
-                            disabled={!selectedProduct}
-                            className="input-field w-full"
-                        >
-                            <option value="">Choose a variant</option>
-                            {selectedProduct?.variants.map(variant => (
-                                <option key={variant.id} value={variant.id}>
-                                    {variant.name} {variant.sku ? `(${variant.sku})` : ''}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-                </div>
-            </div>
-
-            {/* Checkpoints Section */}
-            {selectedVariant && (
-                <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                    <div className="p-5 border-b border-slate-200 dark:border-slate-700 flex justify-between items-center">
-                        <div>
-                            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                                Quality Checkpoints for {selectedVariant.name}
-                            </h2>
-                            <p className="text-sm text-slate-500 dark:text-slate-400">
-                                {qualityCheckpoints.length} checkpoints configured
-                            </p>
-                        </div>
-                        <button 
-                            onClick={handleAddCheckpoint}
-                            className="btn btn-primary flex items-center gap-2"
-                        >
-                            <Icon name="plus" size={20} />
-                            Add Checkpoint
-                        </button>
-                    </div>
-                    
-                    <div className="overflow-x-auto">
-                        <table className="w-full text-left">
-                            <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                                <tr>
-                                    <th className="p-4">Checkpoint</th>
-                                    <th className="p-4">Description</th>
-                                    <th className="p-4 text-center">Required</th>
-                                    <th className="p-4 text-center">Status</th>
-                                    <th className="p-4">Completed By</th>
-                                    <th className="p-4 text-right">Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {qualityCheckpoints.length > 0 ? (
-                                    qualityCheckpoints.map(checkpoint => (
-                                        <tr key={checkpoint.id} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                            <td className="p-4 font-medium">
-                                                <div className="flex items-center">
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={checkpoint.completed}
-                                                        onChange={(e) => handleToggleCompletion(checkpoint.id, e.target.checked)}
-                                                        className="mr-3 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                                                    />
-                                                    {checkpoint.name}
-                                                </div>
-                                            </td>
-                                            <td className="p-4 text-slate-600 dark:text-slate-400 max-w-xs">
-                                                {checkpoint.description || '-'}
-                                            </td>
-                                            <td className="p-4 text-center">
-                                                <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${
-                                                    checkpoint.required 
-                                                        ? 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-400' 
-                                                        : 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300'
-                                                }`}>
-                                                    {checkpoint.required ? 'Required' : 'Optional'}
-                                                </span>
-                                            </td>
-                                            <td className="p-4 text-center">
-                                                <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${getCompletionStatusClass(checkpoint.completed)}`}>
-                                                    {checkpoint.completed ? 'Completed' : 'Pending'}
-                                                </span>
-                                            </td>
-                                            <td className="p-4">
-                                                {checkpoint.completedBy ? (
-                                                    <div>
-                                                        <div className="font-medium">{checkpoint.completedBy}</div>
-                                                        <div className="text-xs text-slate-500 dark:text-slate-400">
-                                                            {checkpoint.completedDate?.toLocaleDateString()}
-                                                        </div>
-                                                    </div>
-                                                ) : (
-                                                    <span className="text-slate-500 dark:text-slate-400">-</span>
-                                                )}
-                                            </td>
-                                            <td className="p-4 text-right">
-                                                <div className="flex justify-end gap-2">
-                                                    <button
-                                                        onClick={() => handleEditCheckpoint(checkpoint)}
-                                                        className="p-2 text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-full hover:bg-indigo-100 dark:hover:bg-slate-700"
-                                                    >
-                                                        <Icon name="edit" size={16} />
-                                                    </button>
-                                                    <button
-                                                        onClick={() => handleDeleteCheckpoint(checkpoint.id)}
-                                                        className="p-2 text-slate-500 hover:text-red-600 dark:hover:text-red-400 rounded-full hover:bg-red-100 dark:hover:bg-slate-700"
-                                                    >
-                                                        <Icon name="trash-2" size={16} />
-                                                    </button>
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    ))
-                                ) : (
-                                    <tr>
-                                        <td colSpan={6} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                            No quality checkpoints configured for this variant. Add your first checkpoint to get started.
-                                        </td>
-                                    </tr>
-                                )}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            )}
-
-            {/* Summary Stats */}
-            {selectedVariant && (
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-                    <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                        <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Checkpoints</div>
-                        <div className="text-2xl font-bold text-slate-900 dark:text-white">{qualityCheckpoints.length}</div>
-                    </div>
-                    <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                        <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Completed</div>
-                        <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                            {qualityCheckpoints.filter(c => c.completed).length}
-                        </div>
-                    </div>
-                    <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                        <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Pending</div>
-                        <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                            {qualityCheckpoints.filter(c => !c.completed).length}
-                        </div>
-                    </div>
-                    <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                        <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Completion Rate</div>
-                        <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                            {qualityCheckpoints.length > 0 
-                                ? `${Math.round((qualityCheckpoints.filter(c => c.completed).length / qualityCheckpoints.length) * 100)}%` 
-                                : '0%'}
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Add/Edit Checkpoint Modal */}
-            {isModalOpen && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 w-full max-w-md">
-                        <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                                {editingCheckpoint ? 'Edit Checkpoint' : 'Add Checkpoint'}
-                            </h3>
-                        </div>
-                        
-                        <div className="p-5 space-y-4">
-                            <div>
-                                <label className="block text-sm font-medium mb-1">Checkpoint Name *</label>
-                                <input
-                                    type="text"
-                                    value={formData.name}
-                                    onChange={(e) => setFormData({...formData, name: e.target.value})}
-                                    className="input-field w-full"
-                                    placeholder="e.g., Visual Inspection"
-                                />
-                            </div>
-                            
-                            <div>
-                                <label className="block text-sm font-medium mb-1">Description</label>
-                                <textarea
-                                    value={formData.description}
-                                    onChange={(e) => setFormData({...formData, description: e.target.value})}
-                                    className="input-field w-full"
-                                    placeholder="Describe what this checkpoint involves..."
-                                    rows={3}
-                                />
-                            </div>
-                            
-                            <div>
-                                <label className="block text-sm font-medium mb-1">Notes</label>
-                                <textarea
-                                    value={formData.notes}
-                                    onChange={(e) => setFormData({...formData, notes: e.target.value})}
-                                    className="input-field w-full"
-                                    placeholder="Additional notes or instructions..."
-                                    rows={2}
-                                />
-                            </div>
-                            
-                            <div className="flex items-center">
-                                <input
-                                    type="checkbox"
-                                    id="required"
-                                    checked={formData.required}
-                                    onChange={(e) => setFormData({...formData, required: e.target.checked})}
-                                    className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                                />
-                                <label htmlFor="required" className="ml-2 block text-sm text-slate-900 dark:text-white">
-                                    Required Checkpoint
-                                </label>
-                            </div>
-                        </div>
-                        
-                        <div className="p-5 border-t border-slate-200 dark:border-slate-700 flex justify-end gap-3">
-                            <button
-                                onClick={() => setIsModalOpen(false)}
-                                className="btn btn-secondary"
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                onClick={handleSaveCheckpoint}
-                                disabled={!formData.name.trim()}
-                                className="btn btn-primary"
-                            >
-                                {editingCheckpoint ? 'Update' : 'Add'} Checkpoint
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
-        </div>
-    );
-};
-
-// Pre-Order Inventory View Component
-const PreOrderInventoryView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const [filterStatus, setFilterStatus] = useState<string>('all');
-    const [searchTerm, setSearchTerm] = useState('');
-
-    const filteredPreOrders = store.preOrders.filter(po => {
-        const matchesSearch = 
-            po.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            po.customerName.toLowerCase().includes(searchTerm.toLowerCase());
-        
-        const matchesStatus = filterStatus === 'all' || po.status === filterStatus;
-        return matchesSearch && matchesStatus;
-    });
-
-    // Calculate pre-order summary
-    const summary = {
-        total: store.preOrders.length,
-        pending: store.preOrders.filter(po => po.status === 'pending').length,
-        confirmed: store.preOrders.filter(po => po.status === 'confirmed').length,
-        partialPaid: store.preOrders.filter(po => po.status === 'partial_paid').length,
-        paid: store.preOrders.filter(po => po.status === 'paid').length,
-        stockArrived: store.preOrders.filter(po => po.status === 'stock_arrived').length,
-        fulfilled: store.preOrders.filter(po => po.status === 'fulfilled').length,
-        cancelled: store.preOrders.filter(po => po.status === 'cancelled').length,
-        totalRevenue: store.preOrders
-            .filter(po => po.status !== 'cancelled')
-            .reduce((sum, po) => sum + po.totalAmount, 0),
-        totalDeposits: store.preOrders
-            .filter(po => po.status !== 'cancelled')
-            .reduce((sum, po) => sum + po.depositPaid, 0)
-    };
-
-    const getStatusColor = (status: string) => {
-        switch (status) {
-            case 'fulfilled': return 'bg-green-100 text-green-800';
-            case 'cancelled': return 'bg-red-100 text-red-800';
-            case 'paid': return 'bg-blue-100 text-blue-800';
-            case 'stock_arrived': return 'bg-purple-100 text-purple-800';
-            case 'partial_paid': return 'bg-yellow-100 text-yellow-800';
-            default: return 'bg-slate-100 text-slate-800';
-        }
-    };
-
-    const formatStatus = (status: string): string => {
-        return status
-            .split('_')
-            .map(word => word.charAt(0).toUpperCase() + word.slice(1))
-            .join(' ');
-    };
-
-    return (
-        <div className="space-y-6">
-            {/* Summary Cards */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div className="bg-white dark:bg-slate-800 rounded-lg p-4 border border-slate-200 dark:border-slate-700">
-                    <p className="text-sm text-slate-600 dark:text-slate-400">Total Pre-Orders</p>
-                    <p className="text-2xl font-bold text-slate-900 dark:text-white">{summary.total}</p>
-                </div>
-                <div className="bg-white dark:bg-slate-800 rounded-lg p-4 border border-slate-200 dark:border-slate-700">
-                    <p className="text-sm text-slate-600 dark:text-slate-400">Total Revenue</p>
-                    <p className="text-2xl font-bold text-blue-600">${summary.totalRevenue.toFixed(2)}</p>
-                </div>
-                <div className="bg-white dark:bg-slate-800 rounded-lg p-4 border border-slate-200 dark:border-slate-700">
-                    <p className="text-sm text-slate-600 dark:text-slate-400">Deposits Collected</p>
-                    <p className="text-2xl font-bold text-green-600">${summary.totalDeposits.toFixed(2)}</p>
-                </div>
-                <div className="bg-white dark:bg-slate-800 rounded-lg p-4 border border-slate-200 dark:border-slate-700">
-                    <p className="text-sm text-slate-600 dark:text-slate-400">Pending Fulfillment</p>
-                    <p className="text-2xl font-bold text-orange-600">{summary.pending + summary.partialPaid + summary.paid + summary.stockArrived}</p>
-                </div>
-            </div>
-
-            {/* Status Breakdown */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                <div className="bg-slate-50 dark:bg-slate-700/50 rounded p-3 border border-slate-200 dark:border-slate-600">
-                    <p className="text-xs text-slate-600 dark:text-slate-400">Pending</p>
-                    <p className="text-lg font-bold text-slate-900 dark:text-white">{summary.pending}</p>
-                </div>
-                <div className="bg-yellow-50 dark:bg-yellow-900/20 rounded p-3 border border-yellow-200 dark:border-yellow-800">
-                    <p className="text-xs text-yellow-700 dark:text-yellow-300">Partially Paid</p>
-                    <p className="text-lg font-bold text-yellow-900 dark:text-yellow-200">{summary.partialPaid}</p>
-                </div>
-                <div className="bg-blue-50 dark:bg-blue-900/20 rounded p-3 border border-blue-200 dark:border-blue-800">
-                    <p className="text-xs text-blue-700 dark:text-blue-300">Paid</p>
-                    <p className="text-lg font-bold text-blue-900 dark:text-blue-200">{summary.paid}</p>
-                </div>
-                <div className="bg-green-50 dark:bg-green-900/20 rounded p-3 border border-green-200 dark:border-green-800">
-                    <p className="text-xs text-green-700 dark:text-green-300">Fulfilled</p>
-                    <p className="text-lg font-bold text-green-900 dark:text-green-200">{summary.fulfilled}</p>
-                </div>
-            </div>
-
-            {/* Search and Filter */}
-            <div className="flex gap-4">
-                <input
-                    type="text"
-                    placeholder="Search by ID or customer name..."
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="flex-1 px-4 py-2 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                />
-                <select
-                    value={filterStatus}
-                    onChange={(e) => setFilterStatus(e.target.value)}
-                    className="px-4 py-2 border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                >
-                    <option value="all">All Status</option>
-                    <option value="pending">Pending</option>
-                    <option value="partial_paid">Partially Paid</option>
-                    <option value="paid">Paid</option>
-                    <option value="stock_arrived">Stock Arrived</option>
-                    <option value="fulfilled">Fulfilled</option>
-                    <option value="cancelled">Cancelled</option>
-                </select>
-            </div>
-
-            {/* Pre-Orders Table */}
-            <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                    <thead className="bg-slate-100 dark:bg-slate-700 border-b border-slate-200 dark:border-slate-600">
-                        <tr>
-                            <th className="px-4 py-2 text-left font-semibold text-slate-900 dark:text-white">ID</th>
-                            <th className="px-4 py-2 text-left font-semibold text-slate-900 dark:text-white">Customer</th>
-                            <th className="px-4 py-2 text-left font-semibold text-slate-900 dark:text-white">Items</th>
-                            <th className="px-4 py-2 text-right font-semibold text-slate-900 dark:text-white">Total</th>
-                            <th className="px-4 py-2 text-right font-semibold text-slate-900 dark:text-white">Deposit Paid</th>
-                            <th className="px-4 py-2 text-left font-semibold text-slate-900 dark:text-white">Status</th>
-                            <th className="px-4 py-2 text-left font-semibold text-slate-900 dark:text-white">Expected Delivery</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {filteredPreOrders.length === 0 ? (
-                            <tr>
-                                <td colSpan={7} className="px-4 py-8 text-center text-slate-500 dark:text-slate-400">
-                                    No pre-orders found
-                                </td>
-                            </tr>
-                        ) : (
-                            filteredPreOrders.map(po => (
-                                <tr key={po.id} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                    <td className="px-4 py-3 font-mono text-slate-900 dark:text-white">{po.id}</td>
-                                    <td className="px-4 py-3">
-                                        <div className="text-slate-900 dark:text-white font-medium">{po.customerName}</div>
-                                        <div className="text-xs text-slate-500 dark:text-slate-400">{po.customerEmail || po.customerPhone}</div>
-                                    </td>
-                                    <td className="px-4 py-3 text-slate-900 dark:text-white">{po.items.length} items</td>
-                                    <td className="px-4 py-3 text-right font-semibold text-slate-900 dark:text-white">${po.totalAmount.toFixed(2)}</td>
-                                    <td className="px-4 py-3 text-right">
-                                        <div className="text-green-600 font-semibold">${po.depositPaid.toFixed(2)}</div>
-                                        <div className="text-xs text-slate-500 dark:text-slate-400">of ${po.depositRequired.toFixed(2)}</div>
-                                    </td>
-                                    <td className="px-4 py-3">
-                                        <span className={`px-2 py-1 rounded text-xs font-medium ${getStatusColor(po.status)}`}>
-                                            {formatStatus(po.status)}
-                                        </span>
-                                    </td>
-                                    <td className="px-4 py-3 text-slate-900 dark:text-white">
-                                        {po.expectedDeliveryDate 
-                                            ? new Date(po.expectedDeliveryDate).toLocaleDateString()
-                                            : 'N/A'
-                                        }
-                                    </td>
-                                </tr>
-                            ))
-                        )}
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    );
-};
-
-// Stock Recheck View Component
-const StockRecheckView: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { products, addInventoryLog, currentUser } = store;
-    const [selectedBranchId, setSelectedBranchId] = useState<string>('');
-    const [searchTerm, setSearchTerm] = useState('');
-    const [selectedProducts, setSelectedProducts] = useState<Record<string, boolean>>({});
-    const [isRechecking, setIsRechecking] = useState(false);
-    const [recheckResults, setRecheckResults] = useState<Record<string, { physical: number; system: number; variance: number; status: 'match' | 'shortage' | 'overage' }>>({});
-    const [showResults, setShowResults] = useState(false);
-    const [notes, setNotes] = useState('');
-    
-    // Filter products based on search term
-    const filteredProducts = useMemo(() => {
-        if (!searchTerm.trim()) return products;
-        const term = searchTerm.toLowerCase();
-        return products.filter(p => 
-            p.name.toLowerCase().includes(term) || 
-            p.brand.toLowerCase().includes(term) || 
-            p.model.toLowerCase().includes(term) ||
-            p.category.toLowerCase().includes(term) ||
-            p.variants.some(v => 
-                (v.sku && v.sku.toLowerCase().includes(term)) ||
-                (v.barcode && v.barcode.toLowerCase().includes(term))
-            )
-        );
-    }, [products, searchTerm]);
-    
-    // Toggle product selection
-    const toggleProductSelection = (productId: string) => {
-        setSelectedProducts(prev => ({
-            ...prev,
-            [productId]: !prev[productId]
-        }));
-    };
-    
-    // Toggle all products
-    const toggleAllProducts = () => {
-        const allSelected = Object.keys(selectedProducts).length === filteredProducts.length;
-        const newSelection: Record<string, boolean> = {};
-        if (!allSelected) {
-            filteredProducts.forEach(p => {
-                newSelection[p.id] = true;
-            });
-        }
-        setSelectedProducts(newSelection);
-    };
-    
-    // State to hold physical quantities entered by user
-    const [physicalQuantities, setPhysicalQuantities] = useState<Record<string, number>>({});
-    
-    // Update physical quantity for a variant
-    const updatePhysicalQuantity = (productId: string, variantId: string, quantity: number) => {
-        const key = `${productId}-${variantId}`;
-        setPhysicalQuantities(prev => ({
-            ...prev,
-            [key]: quantity
-        }));
-    };
-    
-    // Handle recheck submission
-    const handleRecheck = async () => {
-        if (Object.keys(selectedProducts).length === 0) {
-            alert('Please select at least one product to recheck');
-            return;
-        }
-        
-        setIsRechecking(true);
-        
-        // Process recheck
-        const results: Record<string, { physical: number; system: number; variance: number; status: 'match' | 'shortage' | 'overage' }> = {};
-        
-        // Keep track of products that need updating
-        const productsToUpdate: Record<string, Product> = {};
-        
-        // Process each selected product
-        for (const productId of Object.keys(selectedProducts)) {
-            if (selectedProducts[productId]) {
-                const product = products.find(p => p.id === productId);
-                if (product) {
-                    // Clone the product for potential updates
-                    const updatedProduct = { ...product, variants: [...product.variants] };
-                    let productChanged = false;
-                    
-                    for (let i = 0; i < updatedProduct.variants.length; i++) {
-                        const variant = updatedProduct.variants[i];
-                        const systemQty = variant.quantity || 0;
-                        // Get physical quantity from user input or default to system quantity
-                        const key = `${productId}-${variant.id}`;
-                        const physicalQty = physicalQuantities[key] !== undefined ? physicalQuantities[key] : systemQty;
-                        const variance = physicalQty - systemQty;
-                        
-                        results[key] = {
-                            physical: physicalQty,
-                            system: systemQty,
-                            variance,
-                            status: variance === 0 ? 'match' : variance > 0 ? 'overage' : 'shortage'
-                        };
-                        
-                        // Update variant quantity if there's a discrepancy
-                        if (variance !== 0) {
-                            updatedProduct.variants[i] = { ...variant, quantity: physicalQty };
-                            productChanged = true;
-                            
-                            // Add inventory log for discrepancies
-                            await addInventoryLog({
-                                productId,
-                                variantId: variant.id,
-                                branchId: selectedBranchId || 'main',
-                                type: 'Adjustment',
-                                quantityChange: variance,
-                                notes: `Stock recheck adjustment. Physical: ${physicalQty}, System: ${systemQty}${notes ? `. Notes: ${notes}` : ''}`
-                            });
-                        }
-                    }
-                    
-                    // If the product was changed, add it to the update list
-                    if (productChanged) {
-                        productsToUpdate[productId] = updatedProduct;
-                    }
-                }
-            }
-        }
-        
-        // Update all changed products
-        for (const product of Object.values(productsToUpdate)) {
-            await store.updateProduct(product);
-        }
-        
-        setRecheckResults(results);
-        setShowResults(true);
-        setIsRechecking(false);
-        
-        // Show completion notification
-        const discrepancyCount = Object.values(results).filter(r => r.variance !== 0).length;
-        const updatedProductCount = Object.keys(productsToUpdate).length;
-        alert(`Stock recheck completed for ${Object.keys(selectedProducts).filter(id => selectedProducts[id]).length} products. ${discrepancyCount} discrepancies found. ${updatedProductCount} products updated.`);
-    };
-    
-    // Reset the recheck process
-    const handleReset = () => {
-        setSelectedProducts({});
-        setRecheckResults({});
-        setShowResults(false);
-        setNotes('');
-    };
-    
-    // Export results to CSV
-    const exportToCSV = () => {
-        if (Object.keys(recheckResults).length === 0) return;
-        
-        // Create CSV content
-        let csvContent = "Product,Brand,Model,Variant,SKU,System Quantity,Physical Quantity,Variance,Status,Notes\n";
-        
-        Object.entries(recheckResults).forEach(([key, result]) => {
-            const [productId, variantId] = key.split('-');
-            const product = products.find(p => p.id === productId);
-            const variant = product?.variants.find(v => v.id === variantId);
-            
-            const row = [
-                product?.name || '',
-                product?.brand || '',
-                product?.model || '',
-                variant?.name || '',
-                variant?.sku || '',
-                result.system,
-                result.physical,
-                result.variance,
-                result.status,
-                notes
-            ].map(field => `"${String(field).replace(/"/g, '""')}"`).join(',');
-            
-            csvContent += row + '\n';
-        });
-        
-        // Create download link
-        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.setAttribute('href', url);
-        link.setAttribute('download', `stock_recheck_${new Date().toISOString().split('T')[0]}.csv`);
-        link.style.visibility = 'hidden';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-    };
-    
-    // Get status badge class
-    const getStatusClass = (status: 'match' | 'shortage' | 'overage') => {
-        switch (status) {
-            case 'match': return 'bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400';
-            case 'shortage': return 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-400';
-            case 'overage': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-400';
-            default: return 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300';
-        }
-    };
-    
-    // Get variance text
-    const getVarianceText = (variance: number) => {
-        if (variance === 0) return 'Match';
-        return variance > 0 ? `+${variance}` : `${variance}`;
-    };
-    
-    return (
-        <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div>
-                    <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50">Stock Recheck</h2>
-                    <p className="text-slate-500 dark:text-slate-400 mt-1">Verify physical stock quantities against system records</p>
-                </div>
-            </div>
-            
-            {!showResults ? (
-                <>
-                    {/* Filters and Controls */}
-                    <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                            <div>
-                                <label className="block text-sm font-medium mb-2">Search Products</label>
-                                <input
-                                    type="text"
-                                    placeholder="Search by name, brand, model, SKU, or barcode..."
-                                    value={searchTerm}
-                                    onChange={(e) => setSearchTerm(e.target.value)}
-                                    className="input-field w-full"
-                                />
-                            </div>
-                            
-                            <div>
-                                <label className="block text-sm font-medium mb-2">Branch</label>
-                                <select
-                                    value={selectedBranchId}
-                                    onChange={(e) => setSelectedBranchId(e.target.value)}
-                                    className="input-field w-full"
-                                >
-                                    <option value="">All Branches</option>
-                                    <option value="main">Main Branch</option>
-                                    {/* Add other branches as needed */}
-                                </select>
-                            </div>
-                            
-                            <div className="flex items-end">
-                                <button
-                                    onClick={toggleAllProducts}
-                                    className="btn btn-secondary w-full"
-                                >
-                                    {Object.keys(selectedProducts).length === filteredProducts.length && filteredProducts.length > 0 
-                                        ? 'Deselect All' 
-                                        : 'Select All'}
-                                </button>
-                            </div>
-                        </div>
-                        
-                        <div className="mt-6">
-                            <label className="block text-sm font-medium mb-2">Notes (Optional)</label>
-                            <textarea
-                                value={notes}
-                                onChange={(e) => setNotes(e.target.value)}
-                                placeholder="Add any notes about this recheck..."
-                                className="input-field w-full"
-                                rows={2}
-                            />
-                        </div>
-                    </div>
-                    
-                    {/* Product List */}
-                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                        <div className="p-5 border-b border-slate-200 dark:border-slate-700 flex justify-between items-center">
-                            <div>
-                                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                                    Products to Recheck
-                                </h2>
-                                <p className="text-sm text-slate-500 dark:text-slate-400">
-                                    {filteredProducts.length} products found
-                                    {Object.keys(selectedProducts).filter(id => selectedProducts[id]).length > 0 && 
-                                     `, ${Object.keys(selectedProducts).filter(id => selectedProducts[id]).length} selected`}
-                                </p>
-                            </div>
-                            <div className="flex gap-3">
-                                <button
-                                    onClick={handleReset}
-                                    className="btn btn-secondary"
-                                    disabled={isRechecking}
-                                >
-                                    Reset
-                                </button>
-                                <button
-                                    onClick={handleRecheck}
-                                    className="btn btn-primary flex items-center gap-2"
-                                    disabled={isRechecking || Object.keys(selectedProducts).filter(id => selectedProducts[id]).length === 0}
-                                >
-                                    {isRechecking ? (
-                                        <>
-                                            <svg className="animate-spin -ml-1 mr-2 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                                            </svg>
-                                            Processing...
-                                        </>
-                                    ) : 'Start Recheck'}
-                                </button>
-                            </div>
-                        </div>
-                        
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left">
-                                <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                                    <tr>
-                                        <th className="p-4 w-12">
-                                            <input
-                                                type="checkbox"
-                                                checked={Object.keys(selectedProducts).length > 0 && 
-                                                       Object.keys(selectedProducts).length === filteredProducts.length}
-                                                onChange={toggleAllProducts}
-                                                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                                            />
-                                        </th>
-                                        <th className="p-4">Product</th>
-                                        <th className="p-4">Variant</th>
-                                        <th className="p-4 text-right">System Qty</th>
-                                        <th className="p-4 text-right">Physical Qty</th>
-                                        <th className="p-4 text-right">Variance</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {filteredProducts.length > 0 ? (
-                                        filteredProducts.map(product => (
-                                            product.variants.map((variant, idx) => (
-                                                <tr key={`${product.id}-${variant.id}`} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                                    <td className="p-4">
-                                                        <input
-                                                            type="checkbox"
-                                                            checked={!!selectedProducts[product.id]}
-                                                            onChange={() => toggleProductSelection(product.id)}
-                                                            className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                                                        />
-                                                    </td>
-                                                    <td className="p-4">
-                                                        <div className="font-medium">{product.name}</div>
-                                                        <div className="text-sm text-slate-500 dark:text-slate-400">
-                                                            {product.brand} {product.model}
-                                                        </div>
-                                                    </td>
-                                                    <td className="p-4">
-                                                        <div>{variant.name}</div>
-                                                        {variant.sku && (
-                                                            <div className="text-sm text-slate-500 dark:text-slate-400">
-                                                                SKU: {variant.sku}
-                                                            </div>
-                                                        )}
-                                                    </td>
-                                                    <td className="p-4 text-right">
-                                                        <div className="font-medium">{variant.quantity || 0}</div>
-                                                    </td>
-                                                    <td className="p-4 text-right">
-                                                        <input
-                                                            type="number"
-                                                            min="0"
-                                                            value={physicalQuantities[`${product.id}-${variant.id}`] !== undefined ? physicalQuantities[`${product.id}-${variant.id}`] : (variant.quantity || 0)}
-                                                            onChange={(e) => updatePhysicalQuantity(product.id, variant.id, parseInt(e.target.value) || 0)}
-                                                            className="input-field w-20 text-right"
-                                                            disabled={!selectedProducts[product.id]}
-                                                        />
-                                                    </td>
-                                                    <td className="p-4 text-right">
-                                                        <div className="font-medium">-</div>
-                                                    </td>
-                                                </tr>
-                                            ))
-                                        ))
-                                    ) : (
-                                        <tr>
-                                            <td colSpan={6} className="p-8 text-center text-slate-500 dark:text-slate-400">
-                                                No products found matching your search.
-                                            </td>
-                                        </tr>
-                                    )}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </>
-            ) : (
-                /* Results View */
-                <>
-                    <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                        <div className="flex justify-between items-center">
-                            <div>
-                                <h2 className="text-xl font-bold text-slate-900 dark:text-white">Recheck Results</h2>
-                                <p className="text-slate-500 dark:text-slate-400 mt-1">
-                                    Completed by {currentUser?.name || 'Unknown'} on {new Date().toLocaleDateString()}
-                                </p>
-                            </div>
-                            <div className="flex gap-3">
-                                <button
-                                    onClick={exportToCSV}
-                                    className="btn btn-secondary"
-                                >
-                                    Export CSV
-                                </button>
-                                <button
-                                    onClick={handleReset}
-                                    className="btn btn-primary"
-                                >
-                                    New Recheck
-                                </button>
-                            </div>
-                        </div>
-                        
-                        {notes && (
-                            <div className="mt-4 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-                                <h3 className="font-medium text-blue-800 dark:text-blue-200 mb-1">Notes</h3>
-                                <p className="text-blue-700 dark:text-blue-300">{notes}</p>
-                            </div>
-                        )}
-                    </div>
-                    
-                    {/* Results Summary */}
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-                        <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                            <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Total Items</div>
-                            <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                                {Object.keys(recheckResults).length}
-                            </div>
-                        </div>
-                        <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                            <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Matches</div>
-                            <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                                {Object.values(recheckResults).filter(r => r.status === 'match').length}
-                            </div>
-                        </div>
-                        <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                            <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Shortages</div>
-                            <div className="text-2xl font-bold text-red-600 dark:text-red-400">
-                                {Object.values(recheckResults).filter(r => r.status === 'shortage').length}
-                            </div>
-                        </div>
-                        <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                            <div className="text-sm text-slate-500 dark:text-slate-400 mb-1">Overages</div>
-                            <div className="text-2xl font-bold text-yellow-600 dark:text-yellow-400">
-                                {Object.values(recheckResults).filter(r => r.status === 'overage').length}
-                            </div>
-                        </div>
-                    </div>
-                    
-                    {/* Detailed Results */}
-                    <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                        <div className="p-5 border-b border-slate-200 dark:border-slate-700">
-                            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                                Detailed Results
-                            </h2>
-                        </div>
-                        
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left">
-                                <thead className="bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 text-sm">
-                                    <tr>
-                                        <th className="p-4">Product</th>
-                                        <th className="p-4">Variant</th>
-                                        <th className="p-4 text-right">System Qty</th>
-                                        <th className="p-4 text-right">Physical Qty</th>
-                                        <th className="p-4 text-right">Variance</th>
-                                        <th className="p-4 text-center">Status</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {Object.entries(recheckResults).map(([key, result]) => {
-                                        const [productId, variantId] = key.split('-');
-                                        const product = products.find(p => p.id === productId);
-                                        const variant = product?.variants.find(v => v.id === variantId);
-                                        
-                                        return (
-                                            <tr key={key} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                                <td className="p-4">
-                                                    <div className="font-medium">{product?.name || 'Unknown Product'}</div>
-                                                    <div className="text-sm text-slate-500 dark:text-slate-400">
-                                                        {product?.brand} {product?.model}
-                                                    </div>
-                                                </td>
-                                                <td className="p-4">
-                                                    <div>{variant?.name || 'Unknown Variant'}</div>
-                                                    {variant?.sku && (
-                                                        <div className="text-sm text-slate-500 dark:text-slate-400">
-                                                            SKU: {variant.sku}
-                                                        </div>
-                                                    )}
-                                                </td>
-                                                <td className="p-4 text-right font-medium">{result.system}</td>
-                                                <td className="p-4 text-right font-medium">{result.physical}</td>
-                                                <td className="p-4 text-right font-medium">
-                                                    <span className={result.variance === 0 ? '' : result.variance > 0 ? 'text-yellow-600 dark:text-yellow-400' : 'text-red-600 dark:text-red-400'}>
-                                                        {getVarianceText(result.variance)}
-                                                    </span>
-                                                </td>
-                                                <td className="p-4 text-center">
-                                                    <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${getStatusClass(result.status)}`}>
-                                                        {result.status}
-                                                    </span>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </>
-            )}
-        </div>
-    );
-};
 
 export default Inventory;
+
+

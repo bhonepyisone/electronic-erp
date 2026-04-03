@@ -1,11 +1,17 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
-import type { AppStore, Customer } from '../types';
+import type { AppStore, Customer, BankInfo, SaleTransaction } from '../types';
 import { Table, Button, Tag as AntdTag } from 'antd';
 import CompactTabs from './CompactTabs';
+import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 import { useModal as useEntityModal } from './modals/ModalContext';
+import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import { auth } from '../firebase';
+import { sendPasswordResetEmail } from 'firebase/auth';
 const CRM: React.FC<{ store: AppStore }> = ({ store }) => {
   const { customers, sales, addCustomer, updateCustomer, deleteCustomer, currentUser } = store;
+  const currencyConfig = getCurrencyConfigFromSettings(store.appSettings);
+  const formatMoney = (amount: number) => formatCurrency(amount, currencyConfig);
   
   // Debug sales data
   useEffect(() => {
@@ -34,18 +40,26 @@ const CRM: React.FC<{ store: AppStore }> = ({ store }) => {
   
   const userRole = currentUser?.role;
   const canEdit = userRole === 'super-admin' || userRole === 'admin' || userRole === 'business-owner';
+  const canViewProfile = canEdit;
 
-  const allTags = useMemo(() => ['all', ...Array.from(new Set(customers.flatMap(c => c.tags)))], [customers]);
+  const allTags = useMemo(
+    () => ['all', ...Array.from(new Set(customers.flatMap(c => c.tags ?? [])))],
+    [customers]
+  );
 
   const filteredCustomers = useMemo(() => 
-    customers.filter(c => 
-      (c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      c.email.toLowerCase().includes(searchTerm.toLowerCase())) &&
-      (tagFilter === 'all' || c.tags.includes(tagFilter)) &&
-      (typeFilter === 'all' || c.type === typeFilter) &&
-      (minDebt === '' || c.creditBalance >= parseFloat(minDebt)) &&
-      (maxDebt === '' || c.creditBalance <= parseFloat(maxDebt))
-    ).sort((a, b) => {
+    customers.filter(c => {
+      const customerTags = c.tags ?? [];
+      const customerType = c.type ?? 'retail';
+      return (
+        (c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        c.email.toLowerCase().includes(searchTerm.toLowerCase())) &&
+        (tagFilter === 'all' || customerTags.includes(tagFilter)) &&
+        (typeFilter === 'all' || customerType === typeFilter) &&
+        (minDebt === '' || c.creditBalance >= parseFloat(minDebt)) &&
+        (maxDebt === '' || c.creditBalance <= parseFloat(maxDebt))
+      );
+    }).sort((a, b) => {
         if (sortConfig.key === 'debt') {
             return sortConfig.direction === 'asc' ? a.creditBalance - b.creditBalance : b.creditBalance - a.creditBalance;
         }
@@ -85,6 +99,13 @@ const CRM: React.FC<{ store: AppStore }> = ({ store }) => {
       setMaxDebt('');
       setSortConfig({ key: 'name', direction: 'asc' });
   }
+  const activeFilterCount =
+    (searchTerm.trim() ? 1 : 0) +
+    (tagFilter !== 'all' ? 1 : 0) +
+    (typeFilter !== 'all' ? 1 : 0) +
+    (minDebt !== '' ? 1 : 0) +
+    (maxDebt !== '' ? 1 : 0) +
+    (sortConfig.key !== 'name' || sortConfig.direction !== 'asc' ? 1 : 0);
 
   // Rest of the component continues here
   // The customer view modal is now handled by the global entity modal system
@@ -95,56 +116,56 @@ const CRM: React.FC<{ store: AppStore }> = ({ store }) => {
         {canEdit && <Button type="primary" onClick={openAddModal}>Add Customer</Button>}
       </div>
 
-      <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-        <div className="flex justify-between items-center mb-4 border-b border-slate-100 dark:border-slate-700 pb-2">
-            <h2 className="text-sm font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Filter Customers</h2>
-            <Button type="link" size="small" className="text-xs text-indigo-600 hover:underline h-auto p-0" onClick={clearFilters}>Reset Filters</Button>
+      <CompactFilterBar
+        title="Filter Customers"
+        subtitle="Keep the customer list dense while still covering search, segment, debt, and sort."
+        onReset={clearFilters}
+        resetLabel="Reset Filters"
+        activeFilterCount={activeFilterCount}
+        summary={(
+          <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-900/70 dark:text-slate-300">
+            {filteredCustomers.length} of {customers.length}
+          </div>
+        )}
+      >
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+          <CompactFilterField label="Search" className="lg:col-span-2">
+            <CompactFilterInput
+              type="text"
+              placeholder="Search by name, email or phone..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+          </CompactFilterField>
+          <CompactFilterField label="Type">
+            <CompactFilterSelect value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
+              <option value="all">All Types</option>
+              <option value="retail">Retail</option>
+              <option value="wholesale">Wholesale</option>
+            </CompactFilterSelect>
+          </CompactFilterField>
+          <CompactFilterField label="Tag">
+            <CompactFilterSelect value={tagFilter} onChange={e => setTagFilter(e.target.value)}>
+              {allTags.map(tag => <option key={tag} value={tag} className="capitalize">{tag === 'all' ? 'All Tags' : tag}</option>)}
+            </CompactFilterSelect>
+          </CompactFilterField>
+          <CompactFilterField label="Sort By">
+            <CompactFilterSelect value={`${sortConfig.key}-${sortConfig.direction}`} onChange={e => { const [key, direction] = e.target.value.split('-'); setSortConfig({ key, direction: direction as 'asc'|'desc' })}}>
+              <option value="name-asc">Name (A-Z)</option>
+              <option value="name-desc">Name (Z-A)</option>
+              <option value="joined-desc">Newest First</option>
+              <option value="joined-asc">Oldest First</option>
+              <option value="debt-desc">Highest Debt</option>
+            </CompactFilterSelect>
+          </CompactFilterField>
+          <CompactFilterField label="Min Debt">
+            <CompactFilterInput type="number" placeholder="0" value={minDebt} onChange={e => setMinDebt(e.target.value)} />
+          </CompactFilterField>
+          <CompactFilterField label="Max Debt">
+            <CompactFilterInput type="number" placeholder="Max Debt" value={maxDebt} onChange={e => setMaxDebt(e.target.value)} />
+          </CompactFilterField>
         </div>
-
-        <div className="flex flex-col gap-4">
-            {/* Search Row */}
-            <div className="w-full">
-                <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Search</label>
-                <input type="text" placeholder="Search by name, email or phone..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="input-field w-full" />
-            </div>
-
-            {/* Filters Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-                <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Type</label>
-                    <select value={typeFilter} onChange={e => setTypeFilter(e.target.value)} className="input-field w-full">
-                        <option value="all">All Types</option>
-                        <option value="retail">Retail</option>
-                        <option value="wholesale">Wholesale</option>
-                    </select>
-                </div>
-                <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Tag</label>
-                    <select value={tagFilter} onChange={e => setTagFilter(e.target.value)} className="input-field w-full">
-                        {allTags.map(tag => <option key={tag} value={tag} className="capitalize">{tag === 'all' ? 'All Tags' : tag}</option>)}
-                    </select>
-                </div>
-                <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Min Debt</label>
-                    <input type="number" placeholder="0" value={minDebt} onChange={e => setMinDebt(e.target.value)} className="input-field w-full" />
-                </div>
-                <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Max Debt</label>
-                    <input type="number" placeholder="Max Debt" value={maxDebt} onChange={e => setMaxDebt(e.target.value)} className="input-field w-full" />
-                </div>
-                <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Sort By</label>
-                    <select value={`${sortConfig.key}-${sortConfig.direction}`} onChange={e => { const [key, direction] = e.target.value.split('-'); setSortConfig({ key, direction: direction as 'asc'|'desc' })}} className="input-field w-full">
-                        <option value="name-asc">Name (A-Z)</option>
-                        <option value="name-desc">Name (Z-A)</option>
-                        <option value="joined-desc">Newest First</option>
-                        <option value="joined-asc">Oldest First</option>
-                        <option value="debt-desc">Highest Debt</option>
-                    </select>
-                </div>
-            </div>
-        </div>
-      </div>
+      </CompactFilterBar>
 
       <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-x-auto">
         <Table 
@@ -162,13 +183,17 @@ const CRM: React.FC<{ store: AppStore }> = ({ store }) => {
             dataIndex: 'name',
             key: 'name',
             render: (name: string, record: Customer) => (
-              <Button 
-                type="link"
-                onClick={() => openEntityModal('customer', record.id)}
-                className="text-indigo-600 p-0 h-auto"
-              >
-                {name}
-              </Button>
+              canViewProfile ? (
+                <Button 
+                  type="link"
+                  onClick={() => openEntityModal('customer', record.id)}
+                  className="text-indigo-600 p-0 h-auto"
+                >
+                  {name}
+                </Button>
+              ) : (
+                <span className="text-slate-600 dark:text-slate-300">{name}</span>
+              )
             ),
           }, {
             title: 'Contact',
@@ -197,7 +222,7 @@ const CRM: React.FC<{ store: AppStore }> = ({ store }) => {
             key: 'creditBalance',
             render: (balance: number) => (
               <span className={`font-bold ${balance > 0 ? 'text-red-500' : 'text-slate-700 dark:text-slate-300'}`}>
-                {balance > 0 ? '-' : ''}{store.appSettings.financials.currencySymbol}{balance.toFixed(2)}
+                {balance > 0 ? '-' : ''}{formatMoney(balance)}
               </span>
             ),
           }, {
@@ -205,7 +230,7 @@ const CRM: React.FC<{ store: AppStore }> = ({ store }) => {
             key: 'tags',
             render: (_, record: Customer) => (
               <div className="flex flex-wrap gap-1">
-                {record.tags.map(tag => (
+                {(record.tags ?? []).map(tag => (
                   <AntdTag key={tag} color="blue" className="text-xs">
                     {tag}
                   </AntdTag>
@@ -246,7 +271,10 @@ const CustomerFormModal: React.FC<{
   onSave: (data: unknown) => void;
   store: AppStore;
 }> = ({ customer, onClose, onSave, store }) => {
-  const [activeTab, setActiveTab] = useState<'general' | 'contact' | 'financials' | 'loyalty'>('general');
+  const currencyConfig = getCurrencyConfigFromSettings(store.appSettings);
+  const formatMoney = (amount: number) => formatCurrency(amount, currencyConfig);
+  const [activeTab, setActiveTab] = useState<'general' | 'contact' | 'financials' | 'loyalty' | 'banking' | 'history' | 'security'>('general');
+  const [resettingPassword, setResettingPassword] = useState(false);
   const [formData, setFormData] = useState({
     name: customer?.name || '', 
     email: customer?.email || '', 
@@ -255,14 +283,85 @@ const CustomerFormModal: React.FC<{
     type: customer?.type || 'retail' as 'retail'|'wholesale',
     tags: customer?.tags.join(', ') || '',
     creditLimit: customer?.creditLimit || 0,
+    status: customer?.status || 'approved',
+    bankInfo: customer?.bankInfo ?? [],
     // Loyalty Program Fields
     loyaltyPoints: customer?.loyaltyPoints || 0,
     loyaltyTier: customer?.loyaltyTier || 'Bronze' as 'Bronze' | 'Silver' | 'Gold' | 'Platinum'
   });
-  
+
+  const customerSales = useMemo(() => {
+    if (!customer) return [] as SaleTransaction[];
+    const email = customer.email || formData.email;
+    const matches = store.sales.filter((sale) => {
+      const matchesId = sale.customerId && (sale.customerId === customer.id || sale.customerId === customer.customerId);
+      const matchesEmail = email && sale.customerEmail === email;
+      return matchesId || matchesEmail;
+    }) as SaleTransaction[];
+    return matches.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }, [store.sales, customer, formData.email]);
+
+  const totalSpent = customerSales.reduce((sum, sale) => sum + sale.totalAmount, 0);
+  const lastOrderDate = customerSales.length > 0 ? new Date(customerSales[0].date).toLocaleDateString() : 'No orders yet';
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const value = e.target.type === 'number' ? parseFloat(e.target.value) : e.target.value;
     setFormData(prev => ({ ...prev, [e.target.name]: value }));
+  };
+
+  const handlePasswordReset = async () => {
+    if (!formData.email) return;
+    try {
+      setResettingPassword(true);
+      await sendPasswordResetEmail(auth, formData.email);
+      alert('Password reset email sent.');
+    } catch (error) {
+      console.error('Error sending password reset:', error);
+      alert('Failed to send password reset email.');
+    } finally {
+      setResettingPassword(false);
+    }
+  };
+
+  const updateBankInfo = (index: number, field: keyof BankInfo, value: string | boolean) => {
+    setFormData(prev => {
+      const nextBankInfo = [...prev.bankInfo];
+      const updated = { ...nextBankInfo[index], [field]: value };
+      if (field === 'isDefault' && value === true) {
+        for (let i = 0; i < nextBankInfo.length; i += 1) {
+          nextBankInfo[i] = { ...nextBankInfo[i], isDefault: i === index };
+        }
+      } else {
+        nextBankInfo[index] = updated;
+      }
+      return { ...prev, bankInfo: nextBankInfo };
+    });
+  };
+
+  const addBankInfo = () => {
+    setFormData(prev => ({
+      ...prev,
+      bankInfo: [
+        ...prev.bankInfo,
+        {
+          id: `bank_${Date.now()}`,
+          bankName: '',
+          accountNumber: '',
+          accountHolder: '',
+          isDefault: prev.bankInfo.length === 0
+        }
+      ]
+    }));
+  };
+
+  const removeBankInfo = (index: number) => {
+    setFormData(prev => {
+      const nextBankInfo = prev.bankInfo.filter((_, i) => i !== index);
+      if (nextBankInfo.length > 0 && !nextBankInfo.some(item => item.isDefault)) {
+        nextBankInfo[0] = { ...nextBankInfo[0], isDefault: true };
+      }
+      return { ...prev, bankInfo: nextBankInfo };
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -296,7 +395,10 @@ const CustomerFormModal: React.FC<{
               { id: 'general', label: 'General' },
               { id: 'contact', label: 'Contact' },
               { id: 'financials', label: 'Financials' },
-              { id: 'loyalty', label: 'Loyalty' }
+              { id: 'loyalty', label: 'Loyalty' },
+              { id: 'banking', label: 'Banking' },
+              { id: 'history', label: 'History' },
+              { id: 'security', label: 'Security' }
             ]}
             activeTab={activeTab}
             onTabChange={setActiveTab}
@@ -326,10 +428,18 @@ const CustomerFormModal: React.FC<{
                             <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Tags</label>
                             <input type="text" name="tags" value={formData.tags} onChange={handleChange} placeholder="VIP, Local, etc. (comma separated)" className="input-field w-full" />
                         </div>
+                        <div>
+                            <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Status</label>
+                            <select name="status" value={formData.status} onChange={handleChange} className="input-field w-full">
+                                <option value="approved">Approved</option>
+                                <option value="pending">Pending</option>
+                                <option value="blocked">Blocked</option>
+                            </select>
+                        </div>
                         {customer && (
                             <div className="md:col-span-2">
                                 <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">System ID</label>
-                                <input type="text" value={customer.id} readOnly className="input-field w-full bg-slate-100 dark:bg-slate-700 text-slate-500 cursor-not-allowed font-mono text-xs" />
+                                <input type="text" value={customer.customerId || customer.id} readOnly className="input-field w-full bg-slate-100 dark:bg-slate-700 text-slate-500 cursor-not-allowed font-mono text-xs" />
                             </div>
                         )}
                     </div>
@@ -360,14 +470,14 @@ const CustomerFormModal: React.FC<{
                             <h3 className="font-bold text-slate-900 dark:text-white mb-4 border-b pb-2 dark:border-slate-700">Credit Settings</h3>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                 <div>
-                                    <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Credit Limit ({store.appSettings.financials.currencySymbol})</label>
+                                    <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Credit Limit ({currencyConfig.symbol})</label>
                                     <input type="number" name="creditLimit" value={formData.creditLimit} onChange={handleChange} className="input-field w-full font-bold text-lg" />
                                     <p className="text-xs text-slate-500 mt-1">Maximum allowed debt for this customer. Set to 0 for no limit.</p>
                                 </div>
                                 <div>
                                     <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Current Balance</label>
                                     <div className={`input-field w-full bg-slate-100 dark:bg-slate-700 flex items-center font-mono font-bold text-lg ${customer && customer.creditBalance > 0 ? 'text-red-600' : 'text-slate-600 dark:text-slate-300'}`}>
-                                        {store.appSettings.financials.currencySymbol}{customer?.creditBalance.toFixed(2) || '0.00'}
+                                        {formatMoney(customer?.creditBalance || 0)}
                                     </div>
                                     <p className="text-xs text-slate-500 mt-1">Calculated automatically from sales and payments.</p>
                                 </div>
@@ -440,13 +550,161 @@ const CustomerFormModal: React.FC<{
                         </div>
                     </div>
                 )}
+
+                {activeTab === 'banking' && (
+                    <div className="space-y-6">
+                        <div className="bg-white dark:bg-slate-800 p-6 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm">
+                            <div className="flex items-center justify-between mb-4">
+                                <h3 className="font-bold text-slate-900 dark:text-white">Banking Info</h3>
+                                <Button onClick={addBankInfo} size="small">Add Bank</Button>
+                            </div>
+                            {formData.bankInfo.length === 0 ? (
+                                <p className="text-sm text-slate-500">No banking info saved yet.</p>
+                            ) : (
+                                <div className="space-y-4">
+                                    {formData.bankInfo.map((bank, index) => (
+                                        <div key={bank.id} className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end border border-slate-200 dark:border-slate-700 rounded-lg p-4">
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Bank Name</label>
+                                                <input
+                                                    type="text"
+                                                    value={bank.bankName}
+                                                    onChange={(e) => updateBankInfo(index, 'bankName', e.target.value)}
+                                                    className="input-field w-full"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Account Number</label>
+                                                <input
+                                                    type="text"
+                                                    value={bank.accountNumber}
+                                                    onChange={(e) => updateBankInfo(index, 'accountNumber', e.target.value)}
+                                                    className="input-field w-full"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Account Holder</label>
+                                                <input
+                                                    type="text"
+                                                    value={bank.accountHolder}
+                                                    onChange={(e) => updateBankInfo(index, 'accountHolder', e.target.value)}
+                                                    className="input-field w-full"
+                                                />
+                                            </div>
+                                            <div className="flex items-center gap-2">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={bank.isDefault}
+                                                    onChange={(e) => updateBankInfo(index, 'isDefault', e.target.checked)}
+                                                />
+                                                <span className="text-xs text-slate-600">Default</span>
+                                                <Button onClick={() => removeBankInfo(index)} size="small" danger>
+                                                    Remove
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="bg-white dark:bg-slate-800 p-6 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm">
+                            <h3 className="font-bold text-slate-900 dark:text-white mb-4">Payment Methods</h3>
+                            {customer?.paymentMethods && customer.paymentMethods.length > 0 ? (
+                                <div className="space-y-3">
+                                    {customer.paymentMethods.map(method => (
+                                        <div key={method.id} className="flex justify-between items-center p-3 bg-slate-50 dark:bg-slate-700/50 rounded-lg text-sm">
+                                            <div>
+                                                <p className="font-semibold">{method.maskedCardNumber}</p>
+                                                <p className="text-xs text-slate-500">Expires {method.expiryMonth}/{method.expiryYear}</p>
+                                            </div>
+                                            {method.isDefault && (
+                                                <span className="text-xs px-2 py-1 bg-green-100 text-green-800 rounded-full">Default</span>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="text-sm text-slate-500">No saved payment methods.</p>
+                            )}
+                        </div>
+                    </div>
+                )}
+
+                {activeTab === 'history' && (
+                    <div className="space-y-6">
+                        <div className="bg-white dark:bg-slate-800 p-6 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm">
+                            <h3 className="font-bold text-slate-900 dark:text-white mb-4">Buying History</h3>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div className="p-4 bg-slate-100 dark:bg-slate-700/50 rounded-lg">
+                                    <p className="text-xs uppercase text-slate-500">Total Orders</p>
+                                    <p className="text-xl font-bold">{customerSales.length}</p>
+                                </div>
+                                <div className="p-4 bg-slate-100 dark:bg-slate-700/50 rounded-lg">
+                                    <p className="text-xs uppercase text-slate-500">Total Spent</p>
+                                    <p className="text-xl font-bold">{formatMoney(totalSpent)}</p>
+                                </div>
+                                <div className="p-4 bg-slate-100 dark:bg-slate-700/50 rounded-lg">
+                                    <p className="text-xs uppercase text-slate-500">Last Order</p>
+                                    <p className="text-xl font-bold">{lastOrderDate}</p>
+                                </div>
+                            </div>
+                            {customerSales.length === 0 ? (
+                                <p className="text-sm text-slate-500 mt-4">No orders found for this customer.</p>
+                            ) : (
+                                <div className="mt-4 space-y-2">
+                                    {customerSales.slice(0, 5).map(sale => (
+                                        <div key={sale.id} className="flex justify-between items-center text-sm border-b border-slate-200 dark:border-slate-700 pb-2">
+                                            <div>
+                                                <p className="font-semibold">Sale #{sale.id.slice(0, 8)}</p>
+                                                <p className="text-xs text-slate-500">{new Date(sale.date).toLocaleDateString()}</p>
+                                            </div>
+                                            <p className="font-semibold">{formatMoney(sale.totalAmount)}</p>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                )}
+
+                {activeTab === 'security' && (
+                    <div className="space-y-6">
+                        <div className="bg-white dark:bg-slate-800 p-6 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm">
+                            <h3 className="font-bold text-slate-900 dark:text-white mb-2">Password</h3>
+                            <p className="text-sm text-slate-500 mb-4">
+                                Passwords are managed through the customer account. You can send a reset email to the customer.
+                            </p>
+                            <div className="flex items-center gap-3">
+                                <span className="text-lg tracking-widest">••••••••</span>
+                                <Button
+                                    onClick={handlePasswordReset}
+                                    disabled={!formData.email || resettingPassword || !customer}
+                                >
+                                    {resettingPassword ? 'Sending...' : 'Send Reset Email'}
+                                </Button>
+                            </div>
+                            {!customer && (
+                                <p className="text-xs text-slate-500 mt-3">
+                                    Save the customer first, then send the password reset email.
+                                </p>
+                            )}
+                        </div>
+                    </div>
+                )}
             </form>
         </div>
 
         {/* Footer */}
         <div className="p-4 sm:p-6 border-t dark:border-slate-700 bg-white dark:bg-slate-800 flex justify-between items-center shrink-0">
             <div className="text-sm text-slate-500 italic hidden sm:block">
-                {activeTab === 'general' ? 'Start with basic information.' : activeTab === 'contact' ? 'Ensure contact info is accurate.' : activeTab === 'financials' ? 'Manage credit limits responsibly.' : 'Manage loyalty program settings.'}
+                {activeTab === 'general' ? 'Start with basic information.' :
+                 activeTab === 'contact' ? 'Ensure contact info is accurate.' :
+                 activeTab === 'financials' ? 'Manage credit limits responsibly.' :
+                 activeTab === 'loyalty' ? 'Manage loyalty program settings.' :
+                 activeTab === 'banking' ? 'Capture banking details for payments.' :
+                 activeTab === 'history' ? 'Review buying history and spend.' :
+                 'Manage account security.'}
             </div>
             <div className="flex gap-4 w-full sm:w-auto justify-end">
                 <button type="button" onClick={onClose} className="btn btn-secondary flex-1 sm:flex-none">Cancel</button>

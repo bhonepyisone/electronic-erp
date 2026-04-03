@@ -27,6 +27,8 @@ serviceAccountKey.json
 backups/
 *.dmg
 nul
+test-results/
+tmp-*.xlsx
 
 # Editor directories and files
 .vscode/*

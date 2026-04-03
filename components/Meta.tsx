@@ -1,14 +1,20 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { Suspense, useState, useMemo } from 'react';
 import type { AppStore, MetaSettings, Product } from '../types';
-import { 
-    XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area, 
-    BarChart, Bar, PieChart, Pie, Cell, Legend 
-} from 'recharts';
 import CompactTabs from './CompactTabs';
 import { Icon } from './icons';
 import { useMetaAnalytics } from '../hooks/useMetaAnalytics';
 import { useMetaAudience } from '../hooks/useMetaAudience';
+import UniversalLoader from './UniversalLoader';
+
+const AreaMetricChart = React.lazy(() => import('./AreaMetricChart'));
+const FinancialChart = React.lazy(() => import('./FinancialChart'));
+
+const ChartFallback = ({ height = 'h-72' }: { height?: string }) => (
+    <div className={`${height} flex items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/30`}>
+        <UniversalLoader size="md" label={null} />
+    </div>
+);
 
 const Meta: React.FC<{ store: AppStore }> = ({ store }) => {
     const { metaSettings, updateMetaSettings, syncMetaCatalog, products, appSettings, syncProductMarketingToMeta } = store;
@@ -149,29 +155,17 @@ const MetaDashboard: React.FC<{ store: any }> = ({ store }) => {
                         </select>
                     </div>
                     <div className="h-80">
-                        <ResponsiveContainer width="100%" height={288}>
-                            <AreaChart data={data}>
-                                <defs>
-                                    <linearGradient id="colorReach" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.1}/>
-                                        <stop offset="95%" stopColor="#3b82f6" stopOpacity={0}/>
-                                    </linearGradient>
-                                    <linearGradient id="colorEngage" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.1}/>
-                                        <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0}/>
-                                    </linearGradient>
-                                </defs>
-                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.1)" />
-                                <XAxis dataKey="name" tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} />
-                                <YAxis tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} />
-                                <Tooltip 
-                                    contentStyle={{borderRadius: '12px', border: 'none', backgroundColor: '#1e293b', color: '#fff', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)'}} 
-                                />
-                                <Legend />
-                                <Area type="monotone" dataKey="reach" stroke="#3b82f6" strokeWidth={3} fillOpacity={1} fill="url(#colorReach)" name="Reach" />
-                                <Area type="monotone" dataKey="engagement" stroke="#8b5cf6" strokeWidth={3} fillOpacity={1} fill="url(#colorEngage)" name="Engagement" />
-                            </AreaChart>
-                        </ResponsiveContainer>
+                        <Suspense fallback={<ChartFallback height="h-80" />}>
+                            <AreaMetricChart
+                                data={data}
+                                xDataKey="name"
+                                areas={[
+                                    { dataKey: 'reach', name: 'Reach', stroke: '#3b82f6' },
+                                    { dataKey: 'engagement', name: 'Engagement', stroke: '#8b5cf6' },
+                                ]}
+                                height={288}
+                            />
+                        </Suspense>
                     </div>
                 </div>
 
@@ -634,40 +628,39 @@ const MetaAudienceInsights: React.FC<{ store?: any }> = ({ store }) => {
             <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700">
                 <h3 className="font-bold text-lg mb-6 text-slate-900 dark:text-white">Age Distribution</h3>
                 <div className="h-72">
-                    <ResponsiveContainer width="100%" height={288}>
-                        <BarChart data={ageData} layout="vertical" margin={{ left: 20 }}>
-                            <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} />
-                            <XAxis type="number" hide />
-                            <YAxis dataKey="name" type="category" width={40} tick={{ fill: '#94a3b8' }} axisLine={false} tickLine={false} />
-                            <Tooltip cursor={{ fill: 'transparent' }} contentStyle={{ borderRadius: '8px', border: 'none', backgroundColor: '#1e293b', color: '#fff' }} />
-                            <Bar dataKey="value" radius={[0, 4, 4, 0]} barSize={32} />
-                        </BarChart>
-                    </ResponsiveContainer>
+                    <Suspense fallback={<ChartFallback />}>
+                        <FinancialChart
+                            type="bar"
+                            data={ageData}
+                            layout="vertical"
+                            bars={[{ dataKey: 'value', name: 'Audience', fill: '#6366f1' }]}
+                            xType="number"
+                            yType="category"
+                            yDataKey="name"
+                            yWidth={40}
+                            margin={{ left: 20 }}
+                            height={288}
+                        />
+                    </Suspense>
                 </div>
             </div>
 
             <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700">
                 <h3 className="font-bold text-lg mb-6 text-slate-900 dark:text-white">Gender Split</h3>
                 <div className="h-72 flex items-center justify-center relative">
-                    <ResponsiveContainer width="100%" height={288}>
-                        <PieChart>
-                            <Pie 
-                                data={genderData} 
-                                cx="50%" 
-                                cy="50%" 
-                                innerRadius={80} 
-                                outerRadius={100} 
-                                paddingAngle={5} 
-                                dataKey="value"
-                            >
-                                {genderData.map((entry, index) => (
-                                    <Cell key={`cell-${index}`} fill={entry.color} strokeWidth={0} />
-                                ))}
-                            </Pie>
-                            <Tooltip contentStyle={{ borderRadius: '8px', border: 'none', backgroundColor: '#1e293b', color: '#fff' }} />
-                            <Legend verticalAlign="bottom" iconType="circle" />
-                        </PieChart>
-                    </ResponsiveContainer>
+                    <Suspense fallback={<ChartFallback />}>
+                        <FinancialChart
+                            type="pie"
+                            data={genderData}
+                            dataKey="value"
+                            nameKey="name"
+                            colors={genderData.map(entry => entry.color)}
+                            innerRadius={80}
+                            outerRadius={100}
+                            paddingAngle={5}
+                            height={288}
+                        />
+                    </Suspense>
                     <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none pb-8">
                         <span className="text-3xl font-bold text-slate-900 dark:text-white">128K</span>
                         <span className="text-xs text-slate-500 uppercase tracking-widest">Audience</span>

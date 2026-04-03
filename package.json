@@ -6,11 +6,15 @@
   "scripts": {
     "dev": "node ./node_modules/vite/bin/vite.js",
     "build": "node ./node_modules/vite/bin/vite.js build",
+    "build:functions": "npm --prefix functions run build",
+    "build:all": "npm run build && npm run build:functions",
+    "deploy": "npm run build:all && node ./node_modules/firebase-tools/lib/bin/firebase.js deploy",
     "preview": "node ./node_modules/vite/bin/vite.js preview",
     "setup-env": "node setup-env.cjs",
     "data:firestore": "node scripts/manage-firestore-data.mjs",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
-    "lint:fix": "eslint . --ext ts,tsx --fix"
+    "lint:fix": "eslint . --ext ts,tsx --fix",
+    "permissions:verify": "node scripts/verify-role-matrix.cjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -56,6 +60,7 @@
     "zustand": "^5.0.8"
   },
   "devDependencies": {
+    "@playwright/test": "^1.58.2",
     "@tailwindcss/postcss": "^4.1.18",
     "@types/node": "^22.19.3",
     "@types/qrcode": "^1.5.6",

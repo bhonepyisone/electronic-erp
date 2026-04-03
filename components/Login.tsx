@@ -1,13 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
-import type { AppStore, User } from '../types';
+import type { User } from '../types';
 import TwoFactorAuth from './TwoFactorAuth';
-import { auth, db } from '../firebase';
 import { useAppStore } from '../hooks/useAppStore';
 import { Icon } from './icons';
-import { doc, getDoc } from 'firebase/firestore';
+import UniversalLoader from './UniversalLoader';
 
-const Login: React.FC<{ store: AppStore; onEnterPublic: () => void }> = ({ store, onEnterPublic }) => {
+const preloadErpShell = () =>
+    Promise.allSettled([
+        import('./ERPWrapper'),
+        import('./Dashboard'),
+        import('./Inventory'),
+        import('./POS'),
+    ]);
+
+const Login: React.FC<{ onEnterPublic: () => void }> = ({ onEnterPublic }) => {
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
@@ -29,8 +36,15 @@ const Login: React.FC<{ store: AppStore; onEnterPublic: () => void }> = ({ store
         }
     }, [location.state]);
     
-    // Use the global store directly to ensure consistency
-    const { companyInfo, currentUser } = useAppStore();
+    const store = useAppStore();
+    const { companyInfo, currentUser } = store;
+
+    useEffect(() => {
+        const unsubscribe = store.subscribeToCompanyInfo();
+        return () => {
+            unsubscribe();
+        };
+    }, [store]);
     
     // Check if user is a customer and redirect accordingly
     useEffect(() => {
@@ -43,12 +57,6 @@ const Login: React.FC<{ store: AppStore; onEnterPublic: () => void }> = ({ store
             }
         }
     }, [currentUser, navigate]);
-    
-    // Debug: Log currentUser changes
-    useEffect(() => {
-        console.log("CurrentUser state changed:", currentUser);
-    }, [currentUser]);
-
     // Mouse position tracking for glow effect
     useEffect(() => {
         const handleMouseMove = (e: MouseEvent) => {
@@ -94,6 +102,7 @@ const Login: React.FC<{ store: AppStore; onEnterPublic: () => void }> = ({ store
                 if (result.isCustomer) {
                     navigate('/portal');
                 } else {
+                    void preloadErpShell();
                     navigate('/erp/dashboard');
                 }
             }
@@ -330,7 +339,7 @@ const Login: React.FC<{ store: AppStore; onEnterPublic: () => void }> = ({ store
                                     disabled={isLoading}
                                     className={`login-signin-btn w-full py-3 flex justify-center items-center gap-2 ${isLoading ? 'opacity-70 cursor-not-allowed' : ''}`}
                                 >
-                                    {isLoading && <svg className="animate-spin h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>}
+                                    {isLoading && <UniversalLoader size="xs" centered={false} label={null} className="shrink-0" />}
                                     {isLoading ? 'Signing In...' : 'Sign in'}
                                 </button>
                             </form>

@@ -36,7 +36,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.clearCustomerCart = exports.removeFromCustomerCart = exports.addToCustomerCart = exports.enableCustomerAuth = exports.disableCustomerAuth = exports.setCustomerClaim = exports.syncPublicProducts = exports.ollamaProxy = exports.get2FAStatus = exports.verify2FAToken = exports.create2FALoginSession = exports.deleteUser = exports.updateUserProfile = exports.updateUserClaims = exports.syncAllUserClaims = exports.createInitialSuperAdmin = exports.createUser = exports.syncUserClaims = exports.setUserDefaultClaimsCallable = exports.setSuperAdminClaims = exports.manualMarketplaceSync = exports.syncMetaCatalogScheduled = exports.syncTikTokOrdersScheduled = exports.syncLazadaOrdersScheduled = exports.syncShopeeOrdersScheduled = void 0;
+exports.clearCustomerCart = exports.removeFromCustomerCart = exports.addToCustomerCart = exports.enableCustomerAuth = exports.disableCustomerAuth = exports.setCustomerClaim = exports.syncPublicProducts = exports.ollamaProxy = exports.get2FAStatus = exports.verify2FAToken = exports.create2FALoginSession = exports.deleteUser = exports.updateUserProfile = exports.updateUserClaims = exports.syncAllUserClaims = exports.createInitialSuperAdmin = exports.createUser = exports.syncUserClaims = exports.getPublicProductsSnapshot = exports.manualMarketplaceSync = exports.syncMetaCatalogScheduled = exports.syncTikTokOrdersScheduled = exports.syncLazadaOrdersScheduled = exports.syncShopeeOrdersScheduled = void 0;
 const admin = __importStar(require("firebase-admin"));
 const https_1 = require("firebase-functions/v2/https");
 const scheduler_1 = require("firebase-functions/v2/scheduler");
@@ -396,72 +396,67 @@ exports.manualMarketplaceSync = (0, https_1.onRequest)(async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 });
-// ===== CALLABLE FUNCTIONS =====
-// Cloud Function to set custom claims for super admin users
-exports.setSuperAdminClaims = (0, https_1.onCall)(async (request) => {
-    if (!request.auth) {
-        throw new https_1.HttpsError('unauthenticated', 'Must be authenticated to call this function');
-    }
-    if (!(0, security_1.hasAdminPrivileges)(request.auth.token)) {
-        (0, security_1.logSecurityDenied)('setSuperAdminClaims', { callerUid: request.auth.uid });
-        throw new https_1.HttpsError('permission-denied', 'Admin privileges required');
-    }
-    const targetUid = request.data.uid;
-    if (!targetUid || !(0, security_1.isValidUid)(targetUid)) {
-        throw new https_1.HttpsError('invalid-argument', 'Missing uid parameter');
+exports.getPublicProductsSnapshot = (0, https_1.onRequest)({ cors: true, region: 'us-central1' }, async (req, res) => {
+    if (req.method !== 'GET') {
+        res.set('Allow', 'GET');
+        res.status(405).json({ error: 'Method not allowed' });
+        return;
     }
     try {
-        await admin.auth().setCustomUserClaims(targetUid, {
-            admin: true,
-            staff: true,
-            manager: true
+        const snapshot = await db.collection('publicProducts')
+            .orderBy('createdAt', 'desc')
+            .limit(120)
+            .get();
+        const products = snapshot.docs.map((doc) => {
+            const data = doc.data();
+            return {
+                id: doc.id,
+                name: data.name,
+                brand: data.brand,
+                model: data.model,
+                category: data.category,
+                supplier: data.supplier,
+                description: data.description,
+                specs: data.specs,
+                remark: data.remark,
+                images: data.images,
+                variants: data.variants,
+                marketingContent: data.marketingContent,
+                salesType: data.salesType,
+                marketplaceTargets: data.marketplaceTargets,
+                condition: data.condition,
+                productStatus: data.productStatus,
+                history: data.history,
+                createdAt: data.createdAt ?? null,
+                isNewlyAdded: data.isNewlyAdded ?? false,
+                live: data.live
+            };
         });
-        return { success: true, message: `Custom claims set for user ${targetUid}` };
+        res.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+        res.status(200).json({
+            products,
+            count: products.length,
+            fetchedAt: new Date().toISOString()
+        });
     }
     catch (error) {
-        console.error('Error setting custom claims:', error);
-        throw new https_1.HttpsError('internal', 'Failed to set custom claims');
+        console.error('Error generating public products snapshot:', error);
+        res.status(500).json({ error: error?.message || 'Failed to fetch public products snapshot' });
     }
 });
-// Function to set default claims for a user
-exports.setUserDefaultClaimsCallable = (0, https_1.onCall)(async (request) => {
-    if (!request.auth) {
-        throw new https_1.HttpsError('unauthenticated', 'Must be authenticated to set user claims');
-    }
-    if (!(0, security_1.hasAdminPrivileges)(request.auth.token)) {
-        (0, security_1.logSecurityDenied)('setUserDefaultClaimsCallable', { callerUid: request.auth.uid });
-        throw new https_1.HttpsError('permission-denied', 'Must be an admin to set user claims');
-    }
-    const { userId, role, branchId } = request.data;
-    if (!userId || !(0, security_1.isValidUid)(userId)) {
-        throw new https_1.HttpsError('invalid-argument', 'Missing userId parameter');
-    }
-    try {
-        const userDoc = await db.collection('users').doc(userId).get();
-        if (!userDoc.exists) {
-            throw new https_1.HttpsError('not-found', 'User not found in Firestore');
-        }
-        const userData = userDoc.data();
-        const effectiveRole = role || userData?.role;
-        const effectiveBranchId = branchId || userData?.branchId;
-        const claims = buildClaimsFromRole(effectiveRole, effectiveBranchId);
-        await admin.auth().setCustomUserClaims(userId, claims);
-        console.log(`Custom claims set for user ${userId} with role: ${effectiveRole}`);
-        return { success: true, message: `Custom claims set for user ${userId}` };
-    }
-    catch (error) {
-        console.error('Error setting user claims:', error);
-        throw new https_1.HttpsError('internal', 'Failed to set user claims');
-    }
-});
+// ===== CALLABLE FUNCTIONS =====
 // Function triggered when a user document is updated in Firestore to sync custom claims
 exports.syncUserClaims = (0, firestore_1.onDocumentUpdated)('users/{userId}', async (event) => {
     try {
         const userId = event.params.userId;
         const beforeData = event.data?.before.data();
         const afterData = event.data?.after.data();
-        if (beforeData?.role !== afterData?.role || beforeData?.branchId !== afterData?.branchId) {
-            const claims = buildClaimsFromRole(afterData?.role, afterData?.branchId);
+        if (beforeData?.role !== afterData?.role ||
+            beforeData?.branchId !== afterData?.branchId ||
+            beforeData?.branchScopeType !== afterData?.branchScopeType ||
+            JSON.stringify(beforeData?.branchIds || []) !== JSON.stringify(afterData?.branchIds || [])) {
+            const branchScope = normalizeBranchScopeForRole(afterData?.role, afterData?.branchId, afterData?.branchScopeType, afterData?.branchIds);
+            const claims = buildClaimsFromRole(afterData?.role, branchScope);
             await admin.auth().setCustomUserClaims(userId, claims);
             console.log(`Custom claims updated for user ${userId} with role: ${afterData?.role}`);
         }
@@ -476,35 +471,42 @@ exports.createUser = (0, https_1.onCall)(async (request) => {
     if (!request.auth) {
         throw new https_1.HttpsError('unauthenticated', 'Must be logged in to create users');
     }
-    if (!(0, security_1.hasAdminPrivileges)(request.auth.token)) {
+    const callerToken = request.auth.token;
+    if (!(0, security_1.hasBusinessPrivileges)(callerToken)) {
         (0, security_1.logSecurityDenied)('createUser', { callerUid: request.auth.uid });
-        throw new https_1.HttpsError('permission-denied', 'Must be an admin to create users');
+        throw new https_1.HttpsError('permission-denied', 'Must be an admin or business owner to create users');
     }
-    const { email, password, name, role, branchId, username } = request.data;
-    if (!email || !password || !name) {
+    const { email, password, name, role, branchId, username, branchScopeType, branchIds } = request.data;
+    const normalizedEmail = normalizeEmail(email);
+    const normalizedName = typeof name === 'string' ? name.trim() : '';
+    const normalizedUsername = normalizeUsername(username);
+    if (!normalizedEmail || !password || !normalizedName) {
         throw new https_1.HttpsError('invalid-argument', 'Missing required fields: email, password, or name');
     }
+    assertValidEmail(normalizedEmail);
+    const targetRole = role || 'staff';
+    if (!(0, security_1.canManageUserRole)(callerToken, targetRole)) {
+        (0, security_1.logSecurityDenied)('createUser:role-escalation', { callerUid: request.auth.uid, requestedRole: targetRole });
+        throw new https_1.HttpsError('permission-denied', 'Cannot create a user with that role');
+    }
+    const branchScope = normalizeBranchScopeForRole(targetRole, branchId, branchScopeType, branchIds);
     try {
         const userRecord = await admin.auth().createUser({
-            email: email,
+            email: normalizedEmail,
             password: password,
-            displayName: name,
+            displayName: normalizedName,
             disabled: false
         });
-        // Check if creating super admin
-        const callerIsSuperAdmin = request.auth.token.role === 'super-admin' || (request.auth.token.admin && request.auth.token.manager);
-        if (role === 'super-admin' && !callerIsSuperAdmin) {
-            (0, security_1.logSecurityDenied)('createUser:super-admin-escalation', { callerUid: request.auth.uid, requestedRole: role });
-            throw new https_1.HttpsError('permission-denied', 'Only super admins can create other super admins');
-        }
-        const claims = buildClaimsFromRole(role, branchId);
+        const claims = buildClaimsFromRole(targetRole, branchScope);
         await admin.auth().setCustomUserClaims(userRecord.uid, claims);
         await db.collection('users').doc(userRecord.uid).set({
-            name: name,
-            username: username || email.split('@')[0],
-            role: role || 'staff',
-            branchId: branchId,
-            email: email,
+            name: normalizedName,
+            username: normalizedUsername || normalizedEmail.split('@')[0],
+            role: targetRole,
+            branchId: branchScope.branchId,
+            branchScopeType: branchScope.branchScopeType,
+            branchIds: branchScope.branchIds,
+            email: normalizedEmail,
             createdAt: admin.firestore.FieldValue.serverTimestamp(),
             status: 'Active'
         });
@@ -516,9 +518,15 @@ exports.createUser = (0, https_1.onCall)(async (request) => {
     }
     catch (error) {
         console.error('Error creating user:', error);
+        if (error instanceof https_1.HttpsError) {
+            throw error;
+        }
         let errorMessage = 'Failed to create user';
         if (error.code === 'auth/email-already-exists') {
             errorMessage = 'A user with this email already exists';
+        }
+        else if (error.code === 'auth/invalid-email') {
+            errorMessage = 'Please provide a valid email address';
         }
         else if (error.code) {
             errorMessage = `Error: ${error.code}`;
@@ -536,27 +544,27 @@ exports.createInitialSuperAdmin = (0, https_1.onCall)(async (request) => {
         throw new https_1.HttpsError('failed-precondition', 'A super admin already exists. Cannot create another initial super admin.');
     }
     const { email, password, name, username } = request.data;
-    if (!email || !password || !name) {
+    const normalizedEmail = normalizeEmail(email);
+    const normalizedName = typeof name === 'string' ? name.trim() : '';
+    const normalizedUsername = normalizeUsername(username);
+    if (!normalizedEmail || !password || !normalizedName) {
         throw new https_1.HttpsError('invalid-argument', 'Missing required fields: email, password, or name');
     }
+    assertValidEmail(normalizedEmail);
     try {
         const userRecord = await admin.auth().createUser({
-            email: email,
+            email: normalizedEmail,
             password: password,
-            displayName: name,
+            displayName: normalizedName,
             disabled: false
         });
-        const claims = {
-            admin: true,
-            staff: true,
-            manager: true
-        };
+        const claims = buildClaimsFromRole('super-admin');
         await admin.auth().setCustomUserClaims(userRecord.uid, claims);
         await db.collection('users').doc(userRecord.uid).set({
-            name: name,
-            username: username || email.split('@')[0],
+            name: normalizedName,
+            username: normalizedUsername || normalizedEmail.split('@')[0],
             role: 'super-admin',
-            email: email,
+            email: normalizedEmail,
             createdAt: admin.firestore.FieldValue.serverTimestamp(),
             status: 'Active'
         });
@@ -590,7 +598,8 @@ exports.syncAllUserClaims = (0, https_1.onCall)(async (request) => {
         for (const doc of usersSnapshot.docs) {
             const userData = doc.data();
             const userId = doc.id;
-            const claims = buildClaimsFromRole(userData?.role, userData?.branchId);
+            const branchScope = normalizeBranchScopeForRole(userData?.role, userData?.branchId, userData?.branchScopeType, userData?.branchIds);
+            const claims = buildClaimsFromRole(userData?.role, branchScope);
             await admin.auth().setCustomUserClaims(userId, claims);
             console.log(`Custom claims updated for user ${userId} with role: ${userData?.role}`);
             updatedCount++;
@@ -604,13 +613,22 @@ exports.syncAllUserClaims = (0, https_1.onCall)(async (request) => {
 });
 // Update user claims
 exports.updateUserClaims = (0, https_1.onCall)(async (request) => {
-    if (!request.auth || !(0, security_1.hasAdminPrivileges)(request.auth.token)) {
-        (0, security_1.logSecurityDenied)('updateUserClaims', { callerUid: request.auth?.uid });
-        throw new https_1.HttpsError('permission-denied', 'Must be an admin to update user claims');
+    if (!request.auth) {
+        (0, security_1.logSecurityDenied)('updateUserClaims', { callerUid: undefined });
+        throw new https_1.HttpsError('permission-denied', 'Must be authenticated to update user claims');
     }
-    const { userId, role, branchId } = request.data;
+    const callerToken = request.auth.token;
+    if (!(0, security_1.hasBusinessPrivileges)(callerToken)) {
+        (0, security_1.logSecurityDenied)('updateUserClaims', { callerUid: request.auth?.uid });
+        throw new https_1.HttpsError('permission-denied', 'Insufficient privileges to update user claims');
+    }
+    const { userId, role, branchId, branchScopeType, branchIds } = request.data;
     if (!userId || !(0, security_1.isValidUid)(userId)) {
         throw new https_1.HttpsError('invalid-argument', 'Missing userId parameter');
+    }
+    if (role && !(0, security_1.canManageUserRole)(callerToken, role)) {
+        (0, security_1.logSecurityDenied)('updateUserClaims:role-escalation', { callerUid: request.auth.uid, requestedRole: role, targetUid: userId });
+        throw new https_1.HttpsError('permission-denied', 'Cannot assign that role');
     }
     try {
         const userDoc = await db.collection('users').doc(userId).get();
@@ -619,8 +637,8 @@ exports.updateUserClaims = (0, https_1.onCall)(async (request) => {
         }
         const userData = userDoc.data();
         const effectiveRole = role || userData?.role;
-        const effectiveBranchId = branchId || userData?.branchId;
-        const claims = buildClaimsFromRole(effectiveRole, effectiveBranchId);
+        const branchScope = normalizeBranchScopeForRole(effectiveRole, branchId || userData?.branchId, branchScopeType || userData?.branchScopeType, branchIds || userData?.branchIds);
+        const claims = buildClaimsFromRole(effectiveRole, branchScope);
         await admin.auth().setCustomUserClaims(userId, claims);
         console.log(`Custom claims updated for user ${userId} with role: ${effectiveRole}`);
         return { success: true, message: `Custom claims updated for user ${userId}` };
@@ -632,11 +650,18 @@ exports.updateUserClaims = (0, https_1.onCall)(async (request) => {
 });
 // Function to update user profile in Firebase Auth and Firestore
 exports.updateUserProfile = (0, https_1.onCall)(async (request) => {
-    if (!request.auth || !(0, security_1.hasAdminPrivileges)(request.auth.token)) {
+    if (!request.auth) {
+        (0, security_1.logSecurityDenied)('updateUserProfile', { callerUid: undefined });
+        throw new https_1.HttpsError('permission-denied', 'Must be authenticated to update user profiles');
+    }
+    const callerToken = request.auth.token;
+    if (!(0, security_1.hasBusinessPrivileges)(callerToken)) {
         (0, security_1.logSecurityDenied)('updateUserProfile', { callerUid: request.auth?.uid });
-        throw new https_1.HttpsError('permission-denied', 'Must be an admin to update user profiles');
+        throw new https_1.HttpsError('permission-denied', 'Insufficient privileges to update user profiles');
     }
     const { userId, name, email, password } = request.data;
+    const normalizedName = typeof name === 'string' ? name.trim() : '';
+    const normalizedEmail = normalizeEmail(email);
     if (!userId || !(0, security_1.isValidUid)(userId)) {
         throw new https_1.HttpsError('invalid-argument', 'Missing userId parameter');
     }
@@ -646,17 +671,23 @@ exports.updateUserProfile = (0, https_1.onCall)(async (request) => {
         if (!userDoc.exists) {
             throw new https_1.HttpsError('not-found', 'User not found in Firestore');
         }
+        const targetRole = userDoc.data()?.role;
+        if (!(0, security_1.canManageUserRole)(callerToken, targetRole)) {
+            (0, security_1.logSecurityDenied)('updateUserProfile:target-role', { callerUid: request.auth.uid, targetUid: userId, targetRole });
+            throw new https_1.HttpsError('permission-denied', 'Cannot update that user');
+        }
         const updateOperations = {};
         // Update user profile in Firebase Auth if name or email changed
         if (name || email) {
             const profileUpdate = {};
-            if (name) {
-                profileUpdate.displayName = name;
-                updateOperations['name'] = name;
+            if (normalizedName) {
+                profileUpdate.displayName = normalizedName;
+                updateOperations['name'] = normalizedName;
             }
-            if (email) {
-                profileUpdate.email = email;
-                updateOperations['email'] = email;
+            if (normalizedEmail) {
+                assertValidEmail(normalizedEmail);
+                profileUpdate.email = normalizedEmail;
+                updateOperations['email'] = normalizedEmail;
             }
             try {
                 await admin.auth().updateUser(userId, profileUpdate);
@@ -707,9 +738,14 @@ exports.updateUserProfile = (0, https_1.onCall)(async (request) => {
 });
 // Function to delete user from both Firebase Auth and Firestore
 exports.deleteUser = (0, https_1.onCall)(async (request) => {
-    if (!request.auth || !(0, security_1.hasAdminPrivileges)(request.auth.token)) {
+    if (!request.auth) {
+        (0, security_1.logSecurityDenied)('deleteUser', { callerUid: undefined });
+        throw new https_1.HttpsError('permission-denied', 'Must be authenticated to delete users');
+    }
+    const callerToken = request.auth.token;
+    if (!(0, security_1.hasBusinessPrivileges)(callerToken)) {
         (0, security_1.logSecurityDenied)('deleteUser', { callerUid: request.auth?.uid });
-        throw new https_1.HttpsError('permission-denied', 'Must be an admin to delete users');
+        throw new https_1.HttpsError('permission-denied', 'Insufficient privileges to delete users');
     }
     const { userId } = request.data;
     if (!userId || !(0, security_1.isValidUid)(userId)) {
@@ -722,6 +758,10 @@ exports.deleteUser = (0, https_1.onCall)(async (request) => {
             throw new https_1.HttpsError('not-found', 'User not found in Firestore');
         }
         const userData = userDoc.data();
+        if (!(0, security_1.canManageUserRole)(callerToken, userData?.role)) {
+            (0, security_1.logSecurityDenied)('deleteUser:target-role', { callerUid: request.auth.uid, targetUid: userId, targetRole: userData?.role });
+            throw new https_1.HttpsError('permission-denied', 'Cannot delete that user');
+        }
         console.log(`Deleting user: ${userData?.name} (${userId}), role: ${userData?.role}`);
         // Delete user from Firebase Authentication
         try {
@@ -997,27 +1037,106 @@ exports.syncPublicProducts = (0, firestore_1.onDocumentWritten)('products/{produ
     }
 });
 // ===== HELPER FUNCTIONS =====
-function buildClaimsFromRole(role, branchId) {
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function normalizeEmail(value) {
+    return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+function normalizeUsername(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+function assertValidEmail(email) {
+    if (!EMAIL_REGEX.test(email)) {
+        throw new https_1.HttpsError('invalid-argument', 'Please provide a valid email address');
+    }
+}
+function normalizeBranchScopeForRole(role, branchId, branchScopeType, branchIds) {
+    const normalizedBranchId = typeof branchId === 'string' && branchId.trim() !== '' && branchId !== 'all'
+        ? branchId
+        : undefined;
+    const normalizedBranchIds = Array.isArray(branchIds)
+        ? branchIds.filter((value) => typeof value === 'string' && value.trim() !== '' && value !== 'all')
+        : [];
+    if (role === 'staff' || role === 'manager') {
+        const effectiveBranchId = normalizedBranchId || normalizedBranchIds[0];
+        return {
+            branchId: effectiveBranchId,
+            branchIds: effectiveBranchId ? [effectiveBranchId] : [],
+            branchScopeType: effectiveBranchId ? 'branch' : undefined
+        };
+    }
+    if (role === 'customer') {
+        return {
+            branchIds: []
+        };
+    }
+    return {
+        branchIds: [],
+        branchScopeType: 'global'
+    };
+}
+function buildClaimsFromRole(role, branchScopeInput) {
     let claims = {};
+    const normalizedBranchScope = typeof branchScopeInput === 'string' || branchScopeInput === undefined
+        ? normalizeBranchScopeForRole(role, branchScopeInput)
+        : branchScopeInput;
     switch (role) {
         case 'super-admin':
-        case 'admin':
-        case 'business-owner':
             claims = {
+                role: 'super-admin',
+                superAdmin: true,
                 admin: true,
                 staff: true,
                 manager: true
             };
             break;
+        case 'admin':
+            claims = {
+                role: 'admin',
+                admin: true,
+                staff: true,
+                manager: true
+            };
+            break;
+        case 'business-owner':
+            claims = {
+                role: 'business-owner',
+                owner: true,
+                staff: true
+            };
+            break;
+        case 'manager':
+            claims = {
+                role: 'manager',
+                manager: true,
+                staff: true
+            };
+            break;
         case 'staff':
+            claims = {
+                role: 'staff',
+                staff: true
+            };
+            break;
+        case 'customer':
+            claims = {
+                role: 'customer'
+            };
+            break;
         default:
             claims = {
+                role: 'staff',
                 staff: true
             };
             break;
     }
-    if (branchId) {
-        claims.branchId = branchId;
+    if (normalizedBranchScope.branchScopeType) {
+        claims.branchScopeType = normalizedBranchScope.branchScopeType;
+    }
+    if (normalizedBranchScope.branchIds.length > 0) {
+        claims.branchIds = normalizedBranchScope.branchIds;
+    }
+    if (normalizedBranchScope.branchId) {
+        claims.branchId = normalizedBranchScope.branchId;
     }
     return claims;
 }
@@ -1110,7 +1229,7 @@ exports.setCustomerClaim = (0, https_1.onCall)(async (request) => {
         throw new https_1.HttpsError('permission-denied', 'Cannot set claim for another user');
     }
     try {
-        await admin.auth().setCustomUserClaims(uid, { role: 'customer' });
+        await admin.auth().setCustomUserClaims(uid, buildClaimsFromRole('customer'));
         return { success: true, message: 'Customer claim set successfully' };
     }
     catch (error) {

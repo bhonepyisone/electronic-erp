@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAppStore } from '../hooks/useAppStore';
 import { SystemLog } from '../types';
-import { subscribeToSystemLogs } from '../services/firestore';
+import { subscribeToSystemLogs } from '../services/firestore/system-log.service';
+import CompactFilterBar, { CompactFilterField, CompactFilterSelect } from './CompactFilterBar';
+import UniversalLoader from './UniversalLoader';
 
 interface SystemLogFilter {
   level?: string;
@@ -11,7 +13,7 @@ interface SystemLogFilter {
 }
 
 const SystemLogs: React.FC = () => {
-  const { currentUser, branches, systemLogs } = useAppStore();
+  const { currentUser, branches, systemLogs, setSystemLogs } = useAppStore();
   const [filters, setFilters] = useState<SystemLogFilter>({});
   const [loading, setLoading] = useState(true);
   const isLoadingRef = React.useRef(loading);
@@ -29,7 +31,11 @@ const SystemLogs: React.FC = () => {
       
       unsubscribe = subscribeToSystemLogs(
         (logs) => {
-          // Since there's no setSystemLogs function, we rely on the store's existing subscription
+          const normalizedLogs = logs.map((log) => ({
+            ...log,
+            timestamp: (log.timestamp as any)?.toDate ? (log.timestamp as any).toDate() : log.timestamp
+          }));
+          setSystemLogs(normalizedLogs);
           // eslint-disable-next-line react-hooks/set-state-in-effect
           setLoading(false);
           isLoadingRef.current = false;
@@ -54,7 +60,7 @@ const SystemLogs: React.FC = () => {
     return () => {
       unsubscribe();
     };
-  }, [currentUser, filters.branchId]);
+  }, [currentUser, filters.branchId, setSystemLogs]);
 
   // Filter logs based on UI filters
   const filteredLogs = useMemo(() => {
@@ -67,7 +73,7 @@ const SystemLogs: React.FC = () => {
       if (filters.dateRange?.end && new Date(log.timestamp) > filters.dateRange.end) return false;
       
       return true;
-    });
+    }).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   }, [systemLogs, filters]);
 
   const handleFilterChange = (field: keyof SystemLogFilter, value: any) => {
@@ -98,6 +104,11 @@ const SystemLogs: React.FC = () => {
   const formatDate = (date: Date) => {
     return new Date(date).toLocaleString();
   };
+  const activeFilterCount =
+    (filters.level ? 1 : 0) +
+    (filters.service ? 1 : 0) +
+    (filters.branchId ? 1 : 0) +
+    (filters.dateRange ? 1 : 0);
 
   // Only allow admin and super admin to view system logs
   if (currentUser?.role !== 'admin' && currentUser?.role !== 'super-admin') {
@@ -115,107 +126,98 @@ const SystemLogs: React.FC = () => {
     <div className="p-6 bg-white rounded-lg shadow">
       <h2 className="text-2xl font-bold mb-6">System Logs</h2>
       
-      {/* Filters */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Level</label>
-          <select
-            value={filters.level || ''}
-            onChange={(e) => handleFilterChange('level', e.target.value || undefined)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
-          >
-            <option value="">All Levels</option>
-            <option value="info">Info</option>
-            <option value="warning">Warning</option>
-            <option value="error">Error</option>
-          </select>
+      <CompactFilterBar
+        title="System Log Filters"
+        subtitle="Same compact filter surface for severity, service, branch, and recent-time views."
+        onReset={() => setFilters({})}
+        resetLabel="Clear Filters"
+        activeFilterCount={activeFilterCount}
+        summary={(
+          <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600">
+            {filteredLogs.length} of {systemLogs.length}
+          </div>
+        )}
+        className="mb-4"
+      >
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <CompactFilterField label="Level">
+            <CompactFilterSelect
+              value={filters.level || ''}
+              onChange={(e) => handleFilterChange('level', e.target.value || undefined)}
+            >
+              <option value="">All Levels</option>
+              <option value="info">Info</option>
+              <option value="warning">Warning</option>
+              <option value="error">Error</option>
+            </CompactFilterSelect>
+          </CompactFilterField>
+          <CompactFilterField label="Service">
+            <CompactFilterSelect
+              value={filters.service || ''}
+              onChange={(e) => handleFilterChange('service', e.target.value || undefined)}
+            >
+              <option value="">All Services</option>
+              <option value="firebase">Firebase</option>
+              <option value="auth">Authentication</option>
+              <option value="cloudinary">Cloudinary</option>
+              <option value="marketplace">Marketplace</option>
+              <option value="api">API</option>
+              <option value="webhook">Webhook</option>
+            </CompactFilterSelect>
+          </CompactFilterField>
+          <CompactFilterField label="Branch">
+            <CompactFilterSelect
+              value={filters.branchId || ''}
+              onChange={(e) => handleFilterChange('branchId', e.target.value || undefined)}
+            >
+              <option value="">All Branches</option>
+              {branches.map(branch => (
+                <option key={branch.id} value={branch.id}>{branch.name}</option>
+              ))}
+            </CompactFilterSelect>
+          </CompactFilterField>
+          <CompactFilterField label="Time Range">
+            <CompactFilterSelect
+              value={filters.dateRange ? 'recent' : ''}
+              onChange={(e) => {
+                if (e.target.value === 'today') {
+                  const today = new Date();
+                  handleFilterChange('dateRange', {
+                    start: new Date(today.getFullYear(), today.getMonth(), today.getDate()),
+                    end: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1)
+                  });
+                } else if (e.target.value === 'week') {
+                  const weekAgo = new Date();
+                  weekAgo.setDate(weekAgo.getDate() - 7);
+                  handleFilterChange('dateRange', {
+                    start: weekAgo,
+                    end: new Date()
+                  });
+                } else if (e.target.value === '24h') {
+                  const dayAgo = new Date();
+                  dayAgo.setHours(dayAgo.getHours() - 24);
+                  handleFilterChange('dateRange', {
+                    start: dayAgo,
+                    end: new Date()
+                  });
+                } else {
+                  handleFilterChange('dateRange', undefined);
+                }
+              }}
+            >
+              <option value="">All Time</option>
+              <option value="24h">Last 24 Hours</option>
+              <option value="today">Today</option>
+              <option value="week">Last Week</option>
+            </CompactFilterSelect>
+          </CompactFilterField>
         </div>
-        
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Service</label>
-          <select
-            value={filters.service || ''}
-            onChange={(e) => handleFilterChange('service', e.target.value || undefined)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
-          >
-            <option value="">All Services</option>
-            <option value="firebase">Firebase</option>
-            <option value="auth">Authentication</option>
-            <option value="cloudinary">Cloudinary</option>
-            <option value="marketplace">Marketplace</option>
-            <option value="api">API</option>
-            <option value="webhook">Webhook</option>
-          </select>
-        </div>
-        
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Branch</label>
-          <select
-            value={filters.branchId || ''}
-            onChange={(e) => handleFilterChange('branchId', e.target.value || undefined)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
-          >
-            <option value="">All Branches</option>
-            {branches.map(branch => (
-              <option key={branch.id} value={branch.id}>{branch.name}</option>
-            ))}
-          </select>
-        </div>
-        
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Time Range</label>
-          <select
-            value={filters.dateRange ? 'recent' : ''}
-            onChange={(e) => {
-              if (e.target.value === 'today') {
-                const today = new Date();
-                handleFilterChange('dateRange', {
-                  start: new Date(today.getFullYear(), today.getMonth(), today.getDate()),
-                  end: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1)
-                });
-              } else if (e.target.value === 'week') {
-                const weekAgo = new Date();
-                weekAgo.setDate(weekAgo.getDate() - 7);
-                handleFilterChange('dateRange', {
-                  start: weekAgo,
-                  end: new Date()
-                });
-              } else if (e.target.value === '24h') {
-                const dayAgo = new Date();
-                dayAgo.setHours(dayAgo.getHours() - 24);
-                handleFilterChange('dateRange', {
-                  start: dayAgo,
-                  end: new Date()
-                });
-              } else {
-                handleFilterChange('dateRange', undefined);
-              }
-            }}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
-          >
-            <option value="">All Time</option>
-            <option value="24h">Last 24 Hours</option>
-            <option value="today">Today</option>
-            <option value="week">Last Week</option>
-          </select>
-        </div>
-      </div>
-      
-      {/* Clear Filters Button */}
-      <div className="mb-4">
-        <button
-          onClick={() => setFilters({})}
-          className="text-sm text-blue-600 hover:text-blue-800"
-        >
-          Clear Filters
-        </button>
-      </div>
+      </CompactFilterBar>
       
       {/* Loading State */}
       {loading && (
         <div className="flex justify-center items-center py-8">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
-          <span className="ml-2">Loading system logs...</span>
+          <UniversalLoader size="md" label="Loading system logs..." />
         </div>
       )}
       

@@ -93,8 +93,10 @@ const NotificationItem: React.FC<{ notification: import('../types').Notification
 };
 
 const Sidebar: React.FC<SidebarProps> = ({ currentView, setCurrentView, store, isCollapsed, setIsCollapsed, isMobileOpen, closeMobile }) => {
-  const { currentUser, appSettings, updateAppSettings, branches, currentBranchId, setCurrentBranch, logout, companyInfo } = store;
+  const { currentUser, branches, currentBranchId, setCurrentBranch, logout, companyInfo } = store;
   const userRole = currentUser?.role;
+  const canAccessBusinessTools = userRole === 'super-admin' || userRole === 'admin' || userRole === 'business-owner' || userRole === 'manager';
+  const canAccessAdminTools = userRole === 'super-admin' || userRole === 'admin';
   
   // State for notification modal
   const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
@@ -177,39 +179,39 @@ const Sidebar: React.FC<SidebarProps> = ({ currentView, setCurrentView, store, i
         <NavItem viewName="track" label="Track" icon={<Icon name="track" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         <NavItem viewName="aftersales" label="Aftersales" icon={<Icon name="aftersales" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         
-        {(userRole === 'super-admin' || userRole === 'admin' || userRole === 'business-owner') && (
+        {canAccessBusinessTools && (
          <NavItem viewName="crm" label="CRM" icon={<Icon name="crm" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
         
-        {(userRole === 'super-admin' || userRole === 'admin') && (
+        {canAccessAdminTools && (
         <NavItem viewName="dm" label="DM" icon={<Icon name="dm" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
         
-        {(userRole === 'super-admin' || userRole === 'admin') && (
+        {canAccessAdminTools && (
         <NavItem viewName="chat" label="Unified Chat" icon={<Icon name="message-circle" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
 
-        {(userRole === 'super-admin' || userRole === 'admin') && (
+        {canAccessAdminTools && (
         <NavItem viewName="stockControl" label="Stock Control" icon={<Icon name="stockControl" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
         
-        {(userRole === 'super-admin' || userRole === 'admin' || userRole === 'business-owner') && (
+        {canAccessBusinessTools && (
           <NavItem viewName="financials" label="Financials" icon={<Icon name="financials" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
-        {(userRole === 'super-admin' || userRole === 'admin') && (
+        {canAccessAdminTools && (
           <NavItem viewName="taxReporting" label="Tax Reporting" icon={<Icon name="financials" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
-        {(userRole === 'super-admin' || userRole === 'admin' || userRole === 'business-owner') && (
+        {canAccessBusinessTools && (
           <NavItem viewName="hrm" label="HRM" icon={<Icon name="hrm" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
         <NavItem viewName="task" label="Tasks" icon={<Icon name="task" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
-         {(userRole === 'super-admin' || userRole === 'admin' || userRole === 'business-owner') && (
+         {canAccessBusinessTools && (
             <NavItem viewName="audit" label="Audit Log" icon={<Icon name="audit" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
-        {(userRole === 'super-admin' || userRole === 'admin' || userRole === 'business-owner') && (
+        {canAccessBusinessTools && (
             <NavItem viewName="userManagement" label="User Management" icon={<Icon name="userManagement" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
-         {(userRole === 'super-admin' || userRole === 'admin' || userRole === 'business-owner') && (
+         {canAccessAdminTools && (
             <NavItem viewName="settings" label="Settings" icon={<Icon name="settings" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         )}
       </nav>

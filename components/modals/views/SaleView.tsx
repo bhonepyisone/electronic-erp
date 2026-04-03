@@ -3,6 +3,7 @@ import { db } from '../../../firebase';
 import { doc, getDoc } from 'firebase/firestore';
 import type { SaleTransaction } from '../../../types';
 import { Icon } from '../../icons';
+import UniversalLoader from '../../UniversalLoader';
 
 interface SaleViewProps {
   saleId: string;
@@ -42,7 +43,7 @@ export const SaleView: React.FC<SaleViewProps> = ({ saleId }) => {
   if (loading) {
     return (
       <div className="flex justify-center items-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+        <UniversalLoader size="md" label={null} />
       </div>
     );
   }

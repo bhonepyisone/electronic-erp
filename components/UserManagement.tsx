@@ -1,28 +1,36 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, Suspense } from 'react';
 import type { AppStore, User, UserRole } from '../types';
 import { Table, Button, Tag } from 'antd';
 import type { TableProps } from 'antd';
-import UserFormModal from './UserFormModal';
-import RBACMatrix from './RBACMatrix';
-import UserActivityMonitoring from './UserActivityMonitoring';
-import TrainingManagement from './TrainingManagement';
-import PerformanceEvaluation from './PerformanceEvaluation';
-import TimeAttendanceTracking from './TimeAttendanceTracking';
-import LeaveManagement from './LeaveManagement';
-import SkillAssessment from './SkillAssessment';
-import OrganizationalChart from './OrganizationalChart';
-import EmployeeSelfService from './EmployeeSelfService';
 import CompactTabs from './CompactTabs';
-import CustomerManagement from './CustomerManagement';
+import UniversalLoader from './UniversalLoader';
+const UserFormModal = React.lazy(() => import('./UserFormModal'));
+const RBACMatrix = React.lazy(() => import('./RBACMatrix'));
+const UserActivityMonitoring = React.lazy(() => import('./UserActivityMonitoring'));
+const TrainingManagement = React.lazy(() => import('./TrainingManagement'));
+const PerformanceEvaluation = React.lazy(() => import('./PerformanceEvaluation'));
+const TimeAttendanceTracking = React.lazy(() => import('./TimeAttendanceTracking'));
+const LeaveManagement = React.lazy(() => import('./LeaveManagement'));
+const SkillAssessment = React.lazy(() => import('./SkillAssessment'));
+const EmployeeSelfService = React.lazy(() => import('./EmployeeSelfService'));
+const CustomerManagement = React.lazy(() => import('./CustomerManagement'));
+
+const SectionFallback: React.FC = () => (
+  <div className="bg-white dark:bg-slate-800 p-8 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 text-center">
+    <UniversalLoader size="md" label="Loading section..." />
+  </div>
+);
 const UserManagement: React.FC<{ store: AppStore }> = ({ store }) => {
   const { users, addUser, updateUser, deleteUser, currentUser, branches } = store;
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [isReadOnlyMode, setIsReadOnlyMode] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [isSavingUser, setIsSavingUser] = useState(false);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   
   // Use a single state for active tab
-  const [activeTab, setActiveTab] = useState<'user-list' | 'rbac' | 'activity' | 'training' | 'performance' | 'time-attendance' | 'leave-management' | 'skill-assessment' | 'org-chart' | 'self-service' | 'customers'>('user-list');
+  const [activeTab, setActiveTab] = useState<'user-list' | 'rbac' | 'activity' | 'training' | 'performance' | 'time-attendance' | 'leave-management' | 'skill-assessment' | 'self-service' | 'customers'>('user-list');
   const canManage = (targetRole: UserRole): boolean => {
     if (currentUser?.role === 'super-admin') return true;
     if (currentUser?.role === 'admin') return true;
@@ -92,9 +100,19 @@ const UserManagement: React.FC<{ store: AppStore }> = ({ store }) => {
     setEditingUser(null);
   };
 
-  const handleDelete = (userId: string) => {
-    if (window.confirm('Are you sure you want to delete this user?')) {
-      deleteUser(userId);
+  const handleDelete = async (userId: string) => {
+    if (!window.confirm('Are you sure you want to delete this user?')) {
+      return;
+    }
+
+    setDeletingUserId(userId);
+    try {
+      await deleteUser(userId);
+    } catch (error) {
+      console.error('Error deleting user:', error);
+      alert(error instanceof Error ? error.message : 'Failed to delete user');
+    } finally {
+      setDeletingUserId(null);
     }
   };
 
@@ -114,7 +132,6 @@ const UserManagement: React.FC<{ store: AppStore }> = ({ store }) => {
     { id: 'time-attendance', label: 'Time' },
     { id: 'leave-management', label: 'Leave' },
     { id: 'skill-assessment', label: 'Skills' },
-    { id: 'org-chart', label: 'Org' },
     { id: 'self-service', label: 'Self' }
   ];
 
@@ -123,7 +140,7 @@ const UserManagement: React.FC<{ store: AppStore }> = ({ store }) => {
       <div className="flex justify-between items-center">
         <div className="flex gap-2">
           {activeTab === 'user-list' && canAddUsers && (
-            <button onClick={openAddModal} className="btn btn-primary">
+            <button onClick={openAddModal} className="btn btn-primary" disabled={isSavingUser}>
               Add User
             </button>
           )}
@@ -166,27 +183,43 @@ const UserManagement: React.FC<{ store: AppStore }> = ({ store }) => {
       )}
 
       {activeTab === 'customers' && (
-        <CustomerManagement store={store} />
+        <Suspense fallback={<SectionFallback />}>
+          <CustomerManagement store={store} />
+        </Suspense>
       )}
 
       {activeTab === 'rbac' ? (
-        <RBACMatrix embedded={true} />
+        <Suspense fallback={<SectionFallback />}>
+          <RBACMatrix embedded={true} />
+        </Suspense>
       ) : activeTab === 'activity' ? (
-        <UserActivityMonitoring store={store} embedded={true} />
+        <Suspense fallback={<SectionFallback />}>
+          <UserActivityMonitoring store={store} embedded={true} />
+        </Suspense>
       ) : activeTab === 'training' ? (
-        <TrainingManagement store={store} embedded={true} />
+        <Suspense fallback={<SectionFallback />}>
+          <TrainingManagement store={store} embedded={true} />
+        </Suspense>
       ) : activeTab === 'performance' ? (
-        <PerformanceEvaluation store={store} embedded={true} />
+        <Suspense fallback={<SectionFallback />}>
+          <PerformanceEvaluation store={store} embedded={true} />
+        </Suspense>
       ) : activeTab === 'time-attendance' ? (
-        <TimeAttendanceTracking store={store} embedded={true} />
+        <Suspense fallback={<SectionFallback />}>
+          <TimeAttendanceTracking store={store} embedded={true} />
+        </Suspense>
       ) : activeTab === 'leave-management' ? (
-        <LeaveManagement store={store} embedded={true} />
+        <Suspense fallback={<SectionFallback />}>
+          <LeaveManagement store={store} embedded={true} />
+        </Suspense>
       ) : activeTab === 'skill-assessment' ? (
-        <SkillAssessment store={store} embedded={true} />
-      ) : activeTab === 'org-chart' ? (
-        <OrganizationalChart store={store} embedded={true} />
+        <Suspense fallback={<SectionFallback />}>
+          <SkillAssessment store={store} embedded={true} />
+        </Suspense>
       ) : activeTab === 'self-service' ? (
-        <EmployeeSelfService store={store} embedded={true} />
+        <Suspense fallback={<SectionFallback />}>
+          <EmployeeSelfService store={store} embedded={true} />
+        </Suspense>
       ) : (
         <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-x-auto">
           <Table 
@@ -243,7 +276,7 @@ const UserManagement: React.FC<{ store: AppStore }> = ({ store }) => {
                     <Button onClick={() => openEditModal(record)} size="small">Edit</Button>
                   )}
                   {canManage(record.role) && record.id !== currentUser?.id && record.id !== 'u1' && (record.status || 'Active') !== 'Deleted' && (
-                      <Button onClick={() => handleDelete(record.id)} size="small" danger>Delete</Button>
+                      <Button onClick={() => handleDelete(record.id)} size="small" danger loading={deletingUserId === record.id} disabled={deletingUserId !== null}>Delete</Button>
                   )}
                   {!(canManage(record.role) || record.id === currentUser?.id) && <span className="text-xs text-slate-400">Read-only</span>}
                 </div>
@@ -256,18 +289,31 @@ const UserManagement: React.FC<{ store: AppStore }> = ({ store }) => {
       )}
 
       {isModalOpen && (
-        <UserFormModal
-          user={editingUser}
-          onClose={closeModal}
-          onSave={(data) => {
-              if (editingUser) updateUser({ ...editingUser, ...data });
-              else addUser(data);
-              closeModal();
-          }}
-          currentUser={currentUser}
-          initialReadOnly={isReadOnlyMode}
-          branches={branches}
-        />
+        <Suspense fallback={<SectionFallback />}>
+          <UserFormModal
+            user={editingUser}
+            onClose={closeModal}
+            onSave={async (data) => {
+                setIsSavingUser(true);
+                try {
+                    if (editingUser) {
+                        await updateUser({ ...editingUser, ...data });
+                    } else {
+                        await addUser(data);
+                    }
+                    closeModal();
+                } catch (error) {
+                    console.error('Error saving user:', error);
+                    alert(error instanceof Error ? error.message : 'Failed to save user');
+                } finally {
+                    setIsSavingUser(false);
+                }
+            }}
+            currentUser={currentUser}
+            initialReadOnly={isReadOnlyMode}
+            branches={branches}
+          />
+        </Suspense>
       )}
     </div>
   );

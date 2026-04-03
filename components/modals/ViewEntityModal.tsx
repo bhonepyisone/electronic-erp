@@ -61,11 +61,11 @@ export const ViewEntityModal: React.FC<ViewEntityModalProps> = ({
 
   return createPortal(
     <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black bg-opacity-50"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-3 lg:p-4"
       onClick={handleBackdropClick}
     >
       <div 
-        className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col"
+        className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-[96vw] xl:max-w-[1700px] max-h-[94vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}

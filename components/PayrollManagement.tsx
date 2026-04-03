@@ -10,6 +10,7 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ store }) => {
   const { payrolls, users, addPayroll, updatePayroll, deletePayroll, processPayroll, markPayrollAsPaid } = store;
   const [activeTab, setActiveTab] = useState<'list' | 'create' | 'reports'>('list');
   const [selectedPayroll, setSelectedPayroll] = useState<Payroll | null>(null);
+  const [deletingPayrollId, setDeletingPayrollId] = useState<string | null>(null);
   const [editingPayroll, setEditingPayroll] = useState<Omit<Payroll, 'id' | 'createdAt' | 'updatedAt'> & { userId: string }>({
     userId: '',
     period: new Date().toISOString().slice(0, 7), // YYYY-MM
@@ -132,9 +133,19 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ store }) => {
   };
 
   // Handle delete payroll
-  const handleDelete = (id: string) => {
-    if (window.confirm('Are you sure you want to delete this payroll record?')) {
-      deletePayroll(id);
+  const handleDelete = async (id: string) => {
+    if (!window.confirm('Are you sure you want to delete this payroll record?')) {
+      return;
+    }
+
+    setDeletingPayrollId(id);
+    try {
+      await deletePayroll(id);
+    } catch (error) {
+      console.error('Error deleting payroll:', error);
+      alert(error instanceof Error ? error.message : 'Failed to delete payroll');
+    } finally {
+      setDeletingPayrollId(null);
     }
   };
 

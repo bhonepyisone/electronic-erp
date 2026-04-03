@@ -1,7 +1,15 @@
 import type { Product, ProductVariant, QualityCheckpoint } from '../types';
 import { parseCsv } from './csv';
+import { PRODUCT_IMPORT_TEMPLATE_COLUMNS } from './productImportTemplate';
 
 export type ProductImportMode = 'products' | 'services';
+
+type ParseOptions = {
+  mode?: ProductImportMode;
+  defaultCategory?: string;
+  validBranchIds?: string[];
+  requireExplicitBranchAssignment?: boolean;
+};
 
 type ParseResult = {
   products: Product[];
@@ -54,10 +62,25 @@ const safeJsonParse = <T>(value: string | undefined): { ok: true; value: T } | {
 
 const makeId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
+const OFFICIAL_TEMPLATE_LABEL_TO_KEY = new Map(
+  PRODUCT_IMPORT_TEMPLATE_COLUMNS.flatMap((column) => [
+    [column.key.trim().toLowerCase(), column.key],
+    [column.label.trim().toLowerCase(), column.key]
+  ])
+);
+
+const canonicalizeHeader = (header: string) => {
+  const normalized = header.replace(/^\uFEFF/, '').trim();
+  return OFFICIAL_TEMPLATE_LABEL_TO_KEY.get(normalized.toLowerCase()) || normalized;
+};
+
 const isEnhancedTemplate = (headers: string[]) =>
   headers.includes('productName') && headers.includes('variantId');
 
-const normalizeHeader = (h: string) => h.trim();
+const isLegacyTemplate = (headers: string[]) =>
+  headers.includes('Name') && headers.includes('SKU');
+
+const normalizeHeader = (h: string) => canonicalizeHeader(h);
 
 const normalizeKeyPart = (value: string | number | undefined | null) => {
   if (value === undefined || value === null) return '';
@@ -90,6 +113,28 @@ const buildVariantGroupKey = (variant: ProductVariant) =>
   ]
     .map(normalizeKeyPart)
     .join('|');
+
+const normalizeImportedSalesType = (value: unknown): Product['salesType'] | undefined => {
+  if (value === 'Retail' || value === 'Wholesale' || value === 'Both') {
+    return value;
+  }
+
+  return undefined;
+};
+
+const getDefaultSalesTypeForQuantity = (
+  totalQuantity: number,
+  currentSalesType?: Product['salesType']
+): Product['salesType'] => {
+  if (currentSalesType) {
+    return currentSalesType;
+  }
+
+  return totalQuantity >= 5 ? 'Wholesale' : 'Both';
+};
+
+const getProductTotalQuantity = (product: Product) =>
+  (product.variants || []).reduce((sum, variant) => sum + (Number(variant.quantity) || 0), 0);
 
 const makeIndividualItem = (variantId: string, data: { barcode?: string; serialNumber?: string }) => {
   const trimmedSerial = data.serialNumber?.trim();
@@ -247,24 +292,46 @@ const mapRowToRecord = (headers: string[], row: string[]) => {
   return record;
 };
 
-export function parseProductsFromImportCsv(
-  csvText: string,
-  options: { mode?: ProductImportMode; defaultCategory?: string } = {}
+const findHeaderRowIndex = (table: string[][]) =>
+  table.findIndex((row) => {
+    const headers = row.map(normalizeHeader);
+    return isEnhancedTemplate(headers) || isLegacyTemplate(headers);
+  });
+
+export function parseProductsFromImportTable(
+  table: string[][],
+  options: ParseOptions = {}
 ): ParseResult {
   const warnings: string[] = [];
-  const table = parseCsv(csvText);
   if (table.length < 2) {
-    return { products: [], warnings: ['CSV is empty (no data rows).'] };
+    return { products: [], warnings: ['Import file is empty (no data rows).'] };
   }
 
-  const headers = table[0].map(normalizeHeader);
+  const headerRowIndex = findHeaderRowIndex(table);
+  if (headerRowIndex === -1) {
+    return {
+      products: [],
+      warnings: [
+        'Unrecognized import headers. Expected either the official product template (productName/variantId) or the legacy service template (Name/SKU).'
+      ]
+    };
+  }
+
+  const normalizedTable = table
+    .slice(headerRowIndex)
+    .map((row) => row.map((cell) => cell ?? ''))
+    .filter((row, index) => index === 0 || row.some((cell) => cell.trim() !== ''));
+
+  const headers = normalizedTable[0].map(normalizeHeader);
   const mode = options.mode ?? 'products';
+  const validBranchIds = new Set((options.validBranchIds || []).map((branchId) => branchId.trim()).filter(Boolean));
+  const requireExplicitBranchAssignment = options.requireExplicitBranchAssignment === true;
 
   if (isEnhancedTemplate(headers)) {
     const productsById = new Map<string, Product>();
 
-    for (let rowIndex = 1; rowIndex < table.length; rowIndex++) {
-      const row = table[rowIndex];
+    for (let rowIndex = 1; rowIndex < normalizedTable.length; rowIndex++) {
+      const row = normalizedTable[rowIndex];
       if (!row || row.every((c) => !c || c.trim() === '')) continue;
       const data = mapRowToRecord(headers, row);
 
@@ -303,9 +370,9 @@ export function parseProductsFromImportCsv(
           images: splitList(data.images),
           variants: [],
           marketingContent,
-          salesType: (data.salesType as any) || 'Both',
+          salesType: normalizeImportedSalesType(data.salesType),
           marketplaceTargets: splitList(data.marketplaceTargets),
-          condition: (data.condition as any) || 'New',
+          condition: (data.condition as any) || 'Used',
           productStatus: (data.productStatus as any) || (mode === 'services' ? 'Service' : 'Ready'),
           live: toBool(data.live),
           archived: toBool(data.archived),
@@ -326,7 +393,7 @@ export function parseProductsFromImportCsv(
       const existingVariantIndex = product.variants.findIndex((v) => v.id === variantId);
 
       const branchStockParsed = safeJsonParse<Record<string, number>>(data.branchStock);
-      const branchStock = branchStockParsed.ok ? branchStockParsed.value : undefined;
+      let branchStock = branchStockParsed.ok ? branchStockParsed.value : undefined;
       if (!branchStockParsed.ok && data.branchStock?.trim()) {
         warnings.push(`Row ${rowIndex + 1}: invalid branchStock JSON; ignored. (${branchStockParsed.error})`);
       }
@@ -341,6 +408,26 @@ export function parseProductsFromImportCsv(
       const price = toNumber(data.price);
       const qty = toNumber(data.qty);
       const rowHasSerial = !!data.serialNumber?.trim();
+      const explicitQuantity = rowHasSerial ? 1 : (toNumber(data.quantity) ?? qty ?? 0);
+      const branchId = data.branchId?.trim();
+
+      if (branchId) {
+        if (validBranchIds.size > 0 && !validBranchIds.has(branchId)) {
+          warnings.push(`Row ${rowIndex + 1}: unknown branchId "${branchId}"; row skipped.`);
+          continue;
+        }
+
+        if (branchStock && Object.keys(branchStock).length > 0) {
+          warnings.push(`Row ${rowIndex + 1}: both branchId and branchStock provided; branchStock JSON takes priority.`);
+        } else {
+          branchStock = { [branchId]: explicitQuantity };
+        }
+      }
+
+      if (requireExplicitBranchAssignment && mode === 'products' && !branchId && (!branchStock || Object.keys(branchStock).length === 0)) {
+        warnings.push(`Row ${rowIndex + 1}: branch assignment required while importing from All Branches; fill Branch ID or Branch Stock JSON.`);
+        continue;
+      }
 
       const variant: ProductVariant = {
         id: variantId,
@@ -400,7 +487,7 @@ export function parseProductsFromImportCsv(
         wholesalePrice: toNumber(data.wholesalePrice) ?? 0,
         ecommercePrice: toNumber(data.ecommercePrice),
         price,
-        quantity: rowHasSerial ? 1 : (toNumber(data.quantity) ?? qty ?? 0),
+        quantity: explicitQuantity,
         qty,
         branchStock,
         qualityCheckpoints,
@@ -440,16 +527,19 @@ export function parseProductsFromImportCsv(
       }
     }
 
-    const groupedProducts = groupBulkImportedProducts(Array.from(productsById.values()), warnings);
+    const groupedProducts = groupBulkImportedProducts(Array.from(productsById.values()), warnings).map((product) => ({
+      ...product,
+      salesType: getDefaultSalesTypeForQuantity(getProductTotalQuantity(product), product.salesType)
+    }));
     return { products: groupedProducts, warnings };
   }
 
   // Legacy "service products" export format
-  if (headers.includes('Name') && headers.includes('SKU')) {
+  if (isLegacyTemplate(headers)) {
     const products: Product[] = [];
 
-    for (let rowIndex = 1; rowIndex < table.length; rowIndex++) {
-      const row = table[rowIndex];
+    for (let rowIndex = 1; rowIndex < normalizedTable.length; rowIndex++) {
+      const row = normalizedTable[rowIndex];
       if (!row || row.every((c) => !c || c.trim() === '')) continue;
       const data = mapRowToRecord(headers, row);
 
@@ -486,8 +576,8 @@ export function parseProductsFromImportCsv(
             notes: data.Notes || undefined
           }
         ],
-        salesType: 'Both',
-        condition: 'New',
+        salesType: getDefaultSalesTypeForQuantity(toNumber(data.Quantity) ?? 0),
+        condition: 'Used',
         productStatus: mode === 'services' ? 'Service' : 'Service',
         createdAt: new Date()
       };
@@ -501,7 +591,15 @@ export function parseProductsFromImportCsv(
   return {
     products: [],
     warnings: [
-      'Unrecognized CSV headers. Expected either the official product template (productName/variantId) or the legacy service template (Name/SKU).'
+      'Unrecognized import headers. Expected either the official product template (productName/variantId) or the legacy service template (Name/SKU).'
     ]
   };
+}
+
+export function parseProductsFromImportCsv(
+  csvText: string,
+  options: ParseOptions = {}
+): ParseResult {
+  const table = parseCsv(csvText);
+  return parseProductsFromImportTable(table, options);
 }

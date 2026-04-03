@@ -7,11 +7,46 @@ import Icon from './icons/Icon';
 interface UserFormModalProps {
   user: User | null;
   onClose: () => void;
-  onSave: (data: Omit<User, 'id'>) => void;
+  onSave: (data: Omit<User, 'id'>) => void | Promise<void>;
   currentUser: User | null;
   initialReadOnly?: boolean;
   branches: Branch[];
 }
+
+const normalizeBranchScopeForRole = (
+  role: UserRole,
+  branchId: string | undefined,
+  branches: Branch[]
+): Pick<User, 'branchId' | 'branchIds' | 'branchScopeType'> => {
+  if (role === 'customer') {
+    return {
+      branchId: undefined,
+      branchIds: [],
+      branchScopeType: undefined
+    };
+  }
+
+  if (role === 'business-owner' || role === 'admin' || role === 'super-admin') {
+    return {
+      branchId: undefined,
+      branchIds: [],
+      branchScopeType: 'global'
+    };
+  }
+
+  const effectiveBranchId = branchId && branchId !== 'all'
+    ? branchId
+    : branches[0]?.id;
+
+  return {
+    branchId: effectiveBranchId,
+    branchIds: effectiveBranchId ? [effectiveBranchId] : [],
+    branchScopeType: effectiveBranchId ? 'branch' : undefined
+  };
+};
+
+const sanitizeEmail = (value: string | undefined): string => (value || '').trim().toLowerCase();
+const sanitizeUsername = (value: string | undefined): string => (value || '').trim();
 
 const UserFormModal: React.FC<UserFormModalProps> = ({ user, onClose, onSave, currentUser, initialReadOnly = false, branches }) => {
   const [isEditing, setIsEditing] = useState(!initialReadOnly || !user);
@@ -24,7 +59,7 @@ const UserFormModal: React.FC<UserFormModalProps> = ({ user, onClose, onSave, cu
     email: user?.email || '', // Add email field
     password: '', // Always start with empty password for security, especially for new users
     role: user?.role || 'staff',
-    branchId: user?.branchId || (branches.length > 0 ? branches[0].id : undefined),
+    ...normalizeBranchScopeForRole(user?.role || 'staff', user?.branchId, branches),
     position: user?.position || '',
     department: user?.department || '',
     salary: user?.salary || 0,
@@ -58,7 +93,7 @@ const UserFormModal: React.FC<UserFormModalProps> = ({ user, onClose, onSave, cu
       email: user?.email || '',
       password: '', // Always empty for security
       role: user?.role || 'staff',
-      branchId: user?.branchId || (branches.length > 0 ? branches[0].id : undefined),
+      ...normalizeBranchScopeForRole(user?.role || 'staff', user?.branchId, branches),
       position: user?.position || '',
       department: user?.department || '',
       salary: user?.salary || 0,
@@ -89,10 +124,29 @@ const UserFormModal: React.FC<UserFormModalProps> = ({ user, onClose, onSave, cu
   
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
-    setFormData(prev => ({ 
-        ...prev, 
-        [name]: name === 'salary' ? parseFloat(value) || 0 : value 
-    }));
+    setFormData(prev => {
+        if (name === 'role') {
+            const nextRole = value as UserRole;
+            return {
+                ...prev,
+                role: nextRole,
+                ...normalizeBranchScopeForRole(nextRole, prev.branchId, branches)
+            };
+        }
+
+        if (name === 'branchId') {
+            const nextBranchId = value === 'all' ? undefined : value;
+            return {
+                ...prev,
+                ...normalizeBranchScopeForRole(prev.role, nextBranchId, branches)
+            };
+        }
+
+        return {
+            ...prev,
+            [name]: name === 'salary' ? parseFloat(value) || 0 : value
+        };
+    });
     
     // Validate password in real-time
     if (name === 'password' && value) {
@@ -107,6 +161,19 @@ const UserFormModal: React.FC<UserFormModalProps> = ({ user, onClose, onSave, cu
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+
+    const sanitizedUsername = sanitizeUsername(formData.username);
+    const sanitizedEmail = sanitizeEmail(formData.email);
+
+    if (!sanitizedUsername) {
+      alert('Username is required.');
+      return;
+    }
+
+    if (!user && !sanitizedEmail) {
+      alert('Email is required.');
+      return;
+    }
     
     // Validate password on submit if it's a new user or password is being changed
     if ((!user || formData.password) && formData.password) {
@@ -120,8 +187,9 @@ const UserFormModal: React.FC<UserFormModalProps> = ({ user, onClose, onSave, cu
     
     const finalData = {
         ...formData,
-        // Preserve 'all' branchId for non-staff roles (super-admin, admin, business-owner), and allow staff to have specific branch
-        branchId: formData.role === 'staff' ? formData.branchId : (formData.branchId === 'all' ? undefined : formData.branchId)
+        username: sanitizedUsername,
+        email: sanitizedEmail,
+        ...normalizeBranchScopeForRole(formData.role, formData.branchId, branches)
     };
     onSave(finalData);
   };
@@ -135,10 +203,10 @@ const UserFormModal: React.FC<UserFormModalProps> = ({ user, onClose, onSave, cu
       if (!currentUser) return [];
 
       if (currentUser.role === 'super-admin') {
-          return ['super-admin', 'admin', 'business-owner', 'staff', 'customer'];
+          return ['super-admin', 'admin', 'business-owner', 'manager', 'staff', 'customer'];
       }
       if (currentUser.role === 'admin') {
-          return ['admin', 'business-owner', 'staff', 'customer'];
+          return ['admin', 'business-owner', 'manager', 'staff', 'customer'];
       }
       if (currentUser.role === 'business-owner') {
           return ['staff'];
@@ -168,6 +236,13 @@ const UserFormModal: React.FC<UserFormModalProps> = ({ user, onClose, onSave, cu
           { module: 'User Management', permissions: ['Manage Staff Accounts', 'View Activity'], variant: 'restricted' },
           { module: 'System Core', permissions: ['View Settings', 'No API Access', 'No Danger Zone'], variant: 'restricted' },
           { module: 'CRM', permissions: ['Full Customer Access', 'Credit Limit Approval'], variant: 'full' }
+      ],
+      'manager': [
+          { module: 'Operations', permissions: ['Manage Branch Tasks', 'Review Branch Activity', 'Approve Operational Changes'], variant: 'full' },
+          { module: 'POS & Sales', permissions: ['Process Transactions', 'Handle Branch Exceptions', 'Review Sales History'], variant: 'full' },
+          { module: 'Inventory', permissions: ['View Stock Levels', 'Coordinate Transfers', 'Delete Branch Operational Records'], variant: 'restricted' },
+          { module: 'CRM', permissions: ['View Customers', 'Update Customer Records', 'Follow Up On Branch Cases'], variant: 'restricted' },
+          { module: 'Team Oversight', permissions: ['Monitor Staff Activity', 'Coordinate Daily Workflows'], variant: 'restricted' }
       ],
       'admin': [
           { module: 'Operations', permissions: ['Manage All Orders', 'Process Returns', 'Override Prices'], variant: 'full' },
@@ -587,21 +662,23 @@ const UserFormModal: React.FC<UserFormModalProps> = ({ user, onClose, onSave, cu
                                 <label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Assigned Branch</label>
                                 <select 
                                     name="branchId" 
-                                    value={formData.branchId || 'all'} 
+                                    value={formData.role === 'staff' ? (formData.branchId || '') : 'all'} 
                                     onChange={handleChange} 
-                                    disabled={!isEditing}
-                                    className={`input-field w-full ${!isEditing ? 'bg-slate-100 dark:bg-slate-700 cursor-not-allowed' : ''}`}
+                                    disabled={!isEditing || formData.role !== 'staff'}
+                                    className={`input-field w-full ${(!isEditing || formData.role !== 'staff') ? 'bg-slate-100 dark:bg-slate-700 cursor-not-allowed' : ''}`}
                                 >
-                                    {(formData.role !== 'staff') && <option value="all">All Branches</option>}
-                                    {branches.map(b => (
-                                        <option key={b.id} value={b.id}>{b.name}</option>
-                                    ))}
-                                    {/* Show 'all' option if currently selected for non-staff roles */}
-                                    {formData.role !== 'staff' && formData.branchId === 'all' && (
-                                        <option key="all-option" value="all" style={{display: 'none'}}>All Branches</option>
+                                    {formData.role !== 'staff' ? (
+                                        <option value="all">All Branches</option>
+                                    ) : (
+                                        <>
+                                            <option value="" disabled>Select a branch</option>
+                                            {branches.map(b => (
+                                                <option key={b.id} value={b.id}>{b.name}</option>
+                                            ))}
+                                        </>
                                     )}
                                 </select>
-                                {isEditing && <p className="text-xs text-slate-500 mt-1">Location scope for data visibility.</p>}
+                                {isEditing && <p className="text-xs text-slate-500 mt-1">Staff and manager accounts are branch-scoped. Business-owner, admin, and super-admin are always global.</p>}
                             </div>
                         </div>
                         

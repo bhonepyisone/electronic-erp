@@ -28,6 +28,7 @@ The issue was caused by improperly using Tailwind's `@apply` directive in a sepa
 
 4. **Cleaned up file structure**:
    - Deleted `index-enhanced.css` since its content was moved to `index.css`
+   - Continued using the existing `Dashboard.tsx` and `DashboardCharts.tsx` files rather than maintaining separate `EnhancedDashboard.tsx` or `UIModuleShowcase.tsx` files
 
 ## Key Learnings
 

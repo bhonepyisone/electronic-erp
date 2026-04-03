@@ -1,11 +1,21 @@
 
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import type { AppStore, TikTokSettings, TikTokOrder, Product, MarketplacePriceRule } from '../types';
-import { XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell, Legend } from 'recharts';
 import CompactTabs from './CompactTabs';
+import SegmentedStatusFilter from './SegmentedStatusFilter';
 import { Icon } from './icons';
 import { getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 import { useTikTokAnalytics } from '../hooks/useTikTokAnalytics';
+import UniversalLoader from './UniversalLoader';
+
+const AreaMetricChart = React.lazy(() => import('./AreaMetricChart'));
+const FinancialChart = React.lazy(() => import('./FinancialChart'));
+
+const ChartFallback = ({ height = 'h-72' }: { height?: string }) => (
+    <div className={`${height} flex items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/30`}>
+        <UniversalLoader size="md" label={null} />
+    </div>
+);
 
 const TikTok: React.FC<{ store: AppStore }> = ({ store }) => {
     const { tikTokSettings, updateTikTokSettings, tikTokOrders, syncTikTokOrders, shipTikTokOrder, products, productCategories, appSettings, syncProductMarketingToTikTok } = store;
@@ -104,24 +114,15 @@ const TikTokDashboard: React.FC<{ store: any }> = ({ store }) => {
                 <div className="lg:col-span-2 bg-[var(--color-surface)] p-6 rounded-2xl shadow-sm border border-[var(--color-border)]">
                     <h3 className="font-bold text-lg mb-6 text-[var(--color-text)]">Live Stream Revenue</h3>
                     <div className="h-72">
-                        <ResponsiveContainer width="100%" height="100%">
-                            <AreaChart data={chartData}>
-                                <defs>
-                                    <linearGradient id="colorTikTok" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="5%" stopColor="#FE2C55" stopOpacity={0.1}/>
-                                        <stop offset="95%" stopColor="#FE2C55" stopOpacity={0}/>
-                                    </linearGradient>
-                                </defs>
-                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.1)" />
-                                <XAxis dataKey="name" tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} />
-                                <YAxis tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} />
-                                <Tooltip 
-                                    contentStyle={{borderRadius: '8px', border: 'none', backgroundColor: '#1e293b', color: '#fff'}} 
-                                    formatter={(val: number) => `${currency}${val}`}
-                                />
-                                <Area type="monotone" dataKey="sales" stroke="#FE2C55" strokeWidth={3} fill="url(#colorTikTok)" />
-                            </AreaChart>
-                        </ResponsiveContainer>
+                        <Suspense fallback={<ChartFallback />}>
+                            <AreaMetricChart
+                                data={chartData}
+                                xDataKey="name"
+                                areas={[{ dataKey: 'sales', name: 'Sales', stroke: '#FE2C55' }]}
+                                tooltipFormatter={(val: number) => `${currency}${val}`}
+                                height={288}
+                            />
+                        </Suspense>
                     </div>
                 </div>
 
@@ -169,6 +170,11 @@ const PerformanceBar: React.FC<{ label: string, value: string, subValue: string,
 const TikTokOrdersView: React.FC<{ orders: TikTokOrder[], syncOrders: () => void, shipOrder: (id: string, tracking: string) => void, currency: string }> = ({ orders, syncOrders, shipOrder, currency }) => {
     const [filter, setFilter] = useState('ALL');
     const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set());
+    const statusOptions = ['ALL', 'AWAITING_SHIPMENT', 'AWAITING_COLLECTION', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED', 'CANCELLED'].map(status => ({
+        value: status,
+        label: status.replace(/_/g, ' '),
+        count: status === 'ALL' ? orders.length : orders.filter(order => order.orderStatus === status).length,
+    }));
 
     const filteredOrders = orders.filter(o => filter === 'ALL' || o.orderStatus === filter);
 
@@ -186,21 +192,7 @@ const TikTokOrdersView: React.FC<{ orders: TikTokOrder[], syncOrders: () => void
     return (
         <div className="space-y-6">
             <div className="bg-[var(--color-surface)] p-4 rounded-xl shadow-sm border border-[var(--color-border)] flex flex-wrap justify-between items-center gap-4">
-                <div className="flex gap-2 overflow-x-auto no-scrollbar py-1">
-                    {['ALL', 'AWAITING_SHIPMENT', 'AWAITING_COLLECTION', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED', 'CANCELLED'].map(status => (
-                        <button 
-                            key={status} 
-                            onClick={() => setFilter(status)}
-                            className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap ${
-                                filter === status 
-                                ? 'bg-[var(--color-text)] text-[var(--color-button-text)] dark:bg-[var(--color-button-text)] dark:text-[var(--color-text)] shadow-lg' 
-                                : 'bg-[var(--color-surface)] text-[var(--color-text)] dark:bg-[var(--color-text-secondary)] dark:text-[var(--color-text)] hover:bg-[var(--color-border)] dark:hover:bg-[var(--color-text)]'
-                            }`}
-                        >
-                            {status.replace(/_/g, ' ')}
-                        </button>
-                    ))}
-                </div>
+                <SegmentedStatusFilter options={statusOptions} value={filter} onChange={setFilter} theme="slate" />
                 <button onClick={syncOrders} className="btn btn-secondary btn-sm flex gap-2 items-center"><RefreshIcon className="h-4 w-4"/> Sync</button>
             </div>
 
@@ -403,13 +395,19 @@ const TikTokFinanceView: React.FC<{ currency: string }> = ({ currency }) => {
             <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex flex-col justify-center items-center">
                 <h3 className="text-lg font-bold mb-6 text-slate-900 dark:text-white">Account Balance</h3>
                 <div className="relative">
-                    <PieChart width={300} height={300}>
-                        <Pie data={data} cx="50%" cy="50%" innerRadius={80} outerRadius={100} paddingAngle={5} dataKey="value">
-                            {data.map((entry, index) => <Cell key={index} fill={entry.fill} />)}
-                        </Pie>
-                        <Tooltip formatter={(val: number) => `${currency}${val}`} />
-                        <Legend verticalAlign="bottom" height={36} />
-                    </PieChart>
+                    <Suspense fallback={<ChartFallback height="h-[300px]" />}>
+                        <FinancialChart
+                            type="pie"
+                            data={data}
+                            dataKey="value"
+                            nameKey="name"
+                            colors={data.map(entry => entry.fill)}
+                            innerRadius={80}
+                            outerRadius={100}
+                            paddingAngle={5}
+                            height={300}
+                        />
+                    </Suspense>
                     <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none pb-12">
                         <span className="text-xs text-slate-500 uppercase tracking-wider">Available</span>
                         <span className="text-3xl font-bold text-slate-900 dark:text-white">{currency}8,500</span>

@@ -2,35 +2,122 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // Helper functions
+    function getUserData() {
+      return request.auth != null
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : null;
+    }
+
+    function getUserRole() {
+      let userData = getUserData();
+      return userData != null ? userData.role : null;
+    }
+
     function isAdmin() {
-      return request.auth != null && request.auth.token.admin == true;
+      let userRole = getUserRole();
+      return request.auth != null && (
+        request.auth.token.superAdmin == true ||
+        request.auth.token.admin == true ||
+        userRole == 'super-admin' ||
+        userRole == 'admin'
+      );
     }
     
-    function isSuperAdmin() {
-      // Check Firestore document role field as fallback
-      let userRole = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
-      return request.auth != null && (request.auth.token.admin == true || userRole == 'super-admin' || userRole == 'admin');
+    function isBusinessOwner() {
+      let userRole = getUserRole();
+      return request.auth != null && (
+        request.auth.token.owner == true ||
+        request.auth.token.role == 'business-owner' ||
+        userRole == 'business-owner'
+      );
     }
     
     function isStaff() {
-      // Check Firestore document role field as fallback
-      let userRole = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
-      return request.auth != null && (request.auth.token.staff == true || request.auth.token.admin == true || userRole == 'super-admin' || userRole == 'admin' || userRole == 'manager' || userRole == 'staff');
+      let userRole = getUserRole();
+      return request.auth != null && (
+        request.auth.token.staff == true ||
+        request.auth.token.owner == true ||
+        request.auth.token.admin == true ||
+        request.auth.token.superAdmin == true ||
+        userRole == 'super-admin' ||
+        userRole == 'admin' ||
+        userRole == 'business-owner' ||
+        userRole == 'manager' ||
+        userRole == 'staff'
+      );
     }
     
     function isManager() {
-      // Check Firestore document role field as fallback
-      let userRole = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
-      return request.auth != null && (request.auth.token.manager == true || request.auth.token.admin == true || userRole == 'super-admin' || userRole == 'admin' || userRole == 'manager');
+      let userRole = getUserRole();
+      return request.auth != null && (
+        request.auth.token.manager == true ||
+        request.auth.token.admin == true ||
+        request.auth.token.superAdmin == true ||
+        userRole == 'super-admin' ||
+        userRole == 'admin' ||
+        userRole == 'manager'
+      );
+    }
+
+    function canDeleteProducts() {
+      return isAdmin() || isBusinessOwner() || isManager();
+    }
+
+    function isInternalUser() {
+      return isStaff() || isBusinessOwner() || isAdmin();
+    }
+
+    function hasGlobalScope() {
+      let userData = getUserData();
+      return request.auth != null && (
+        isAdmin() ||
+        isBusinessOwner() ||
+        request.auth.token.branchScopeType == 'global' ||
+        (userData != null && userData.branchScopeType == 'global')
+      );
+    }
+
+    function hasBranchAccess(branchId) {
+      let userData = getUserData();
+      return request.auth != null && (
+        hasGlobalScope() ||
+        (branchId != null && (
+          request.auth.token.branchId == branchId ||
+          (request.auth.token.branchIds != null && request.auth.token.branchIds.hasAny([branchId])) ||
+          (userData != null && userData.branchId == branchId) ||
+          (userData != null && userData.branchIds != null && userData.branchIds.hasAny([branchId]))
+        ))
+      );
     }
     
     function isBranchStaff(branchId) {
-      return request.auth != null && 
-             (request.auth.token.branchId == branchId || request.auth.token.branchId == null || isAdmin());
+      return request.auth != null && hasBranchAccess(branchId);
     }
     
     function isOwner(userId) {
       return request.auth != null && request.auth.uid == userId;
+    }
+
+    function getCustomerData() {
+      return request.auth != null
+        ? get(/databases/$(database)/documents/customers/$(request.auth.uid)).data
+        : null;
+    }
+
+    function canReadOwnSale() {
+      let customerData = getCustomerData();
+      let authEmail = request.auth != null && request.auth.token.email is string
+        ? request.auth.token.email
+        : null;
+
+      return request.auth != null && (
+        resource.data.customerId == request.auth.uid ||
+        (customerData != null && (
+          resource.data.customerId == customerData.customerId ||
+          resource.data.customerId == customerData.erpCustomerId
+        )) ||
+        (authEmail != null && resource.data.customerEmail == authEmail)
+      );
     }
     
     function hasRequiredFields(required) {
@@ -59,16 +146,16 @@ service cloud.firestore {
     
     // Branch Management
     match /branches/{branchId} {
-      // Admins can manage branches
-      allow read: if isAdmin();
+      // Internal users need branch labels for UI and scoped access checks
+      allow read: if isInternalUser();
       allow create, update: if isAdmin();
       allow delete: if isAdmin();
     }
     
     // Allow authenticated staff to read the entire branches collection for UI purposes
     match /branches {
-      allow read: if isAdmin();
-      allow list: if isAdmin();
+      allow read: if isInternalUser();
+      allow list: if isInternalUser();
     }
     
     // User Management
@@ -78,11 +165,15 @@ service cloud.firestore {
       // Admins can read all users
       allow read: if isAdmin();
       // Allow authenticated users to read the entire users collection for UI purposes
-      allow read: if request.auth != null && (isAdmin() || isStaff());
+      allow read: if request.auth != null && (isAdmin() || isBusinessOwner() || isStaff());
       // Users can update their own basic fields only
       allow update: if isOwner(userId) && 
-                    !request.resource.data.admin &&
-                    !request.resource.data.role &&
+                    !request.resource.data.keys().hasAny(['admin', 'role', 'branchId', 'branchScopeType', 'branchIds']) &&
+                    hasRequiredFields(['email', 'name']);
+      // Business owners can manage staff user records without needing direct admin claims
+      allow update: if isBusinessOwner() &&
+                    resource.data.role == 'staff' &&
+                    request.resource.data.role == 'staff' &&
                     hasRequiredFields(['email', 'name']);
       // Admins can update any user (except deleting)
       allow update: if isAdmin();
@@ -94,104 +185,110 @@ service cloud.firestore {
     
     // Allow users with appropriate custom claims to access users collection
     match /users {
-      allow read: if request.auth != null && (request.auth.token.admin == true || request.auth.token.staff == true);
-      allow list: if request.auth != null && (request.auth.token.admin == true || request.auth.token.staff == true);
+      allow read: if request.auth != null && (isAdmin() || isBusinessOwner() || isStaff());
+      allow list: if request.auth != null && (isAdmin() || isBusinessOwner() || isStaff());
     }
     
     // Allow authenticated users to read the entire users collection for UI purposes
     match /users {
-      allow read: if request.auth != null && (isAdmin() || isStaff());
-      allow list: if request.auth != null && (isAdmin() || isStaff());
+      allow read: if request.auth != null && (isAdmin() || isBusinessOwner() || isStaff());
+      allow list: if request.auth != null && (isAdmin() || isBusinessOwner() || isStaff());
     }
     
     // Products - Critical inventory data
     match /products/{productId} {
       // Authenticated users can read all products
-      allow read: if request.auth != null;
+      allow read: if isInternalUser();
       // Unauthenticated users can read only live products (default to live if field not present)
       // Updated to ensure public access to live products
       allow read: if request.auth == null && (resource.data.live == true || resource.data.live == null);
       // Only staff can write
       allow create: if isStaff() && hasRequiredFields(['name', 'sku', 'category']);
       allow update: if isStaff();
-      allow delete: if isManager();
+      allow delete: if canDeleteProducts();
     }
     
     // Pre-Orders - Critical financial data
     match /preOrders/{orderId} {
       // All authenticated users can read all pre-orders
-      allow read: if request.auth != null;
+      allow read: if isInternalUser() && hasBranchAccess(resource.data.branchId);
       // Staff can create pre-orders
       allow create: if isStaff() &&
+               hasBranchAccess(request.resource.data.branchId) &&
                hasRequiredFields(['customerId', 'items', 'totalAmount']);
       // Staff can update
-      allow update: if isStaff();
+      allow update: if isStaff() &&
+               hasBranchAccess(resource.data.branchId) &&
+               hasBranchAccess(request.resource.data.branchId);
       // Manager can delete
-      allow delete: if isManager();
+      allow delete: if isManager() && hasBranchAccess(resource.data.branchId);
 
       // Pre-Order Payments
       match /payments/{paymentId} {
-        allow read: if request.auth != null;
+        allow read: if isInternalUser() && hasBranchAccess(get(/databases/$(database)/documents/preOrders/$(orderId)).data.branchId);
         allow create: if request.auth != null && isStaff() &&
+               hasBranchAccess(get(/databases/$(database)/documents/preOrders/$(orderId)).data.branchId) &&
                hasRequiredFields(['amount', 'paymentMethod', 'status']);
-        allow update: if request.auth != null && isStaff();
-        allow delete: if request.auth != null && isManager();
+        allow update: if request.auth != null && isStaff() &&
+               hasBranchAccess(get(/databases/$(database)/documents/preOrders/$(orderId)).data.branchId);
+        allow delete: if request.auth != null && isManager() &&
+               hasBranchAccess(get(/databases/$(database)/documents/preOrders/$(orderId)).data.branchId);
       }
     }
 
     // Purchase Orders
     match /purchaseOrders/{orderId} {
       // All authenticated users can read all purchase orders
-      allow read: if request.auth != null;
+      allow read: if isInternalUser() && hasBranchAccess(resource.data.branchId);
       // Staff can create/update
-      allow create: if isStaff() && hasRequiredFields(['supplier', 'items', 'totalAmount']);
-      allow update: if isStaff();
+      allow create: if isStaff() && hasBranchAccess(request.resource.data.branchId) && hasRequiredFields(['supplier', 'items', 'totalAmount']);
+      allow update: if isStaff() && hasBranchAccess(resource.data.branchId) && hasBranchAccess(request.resource.data.branchId);
       // Manager can delete
-      allow delete: if isManager();
+      allow delete: if isManager() && hasBranchAccess(resource.data.branchId);
     }
 
     // Tasks
     match /tasks/{taskId} {
       // All authenticated users can read all tasks
-      allow read: if request.auth != null;
+      allow read: if isInternalUser() && hasBranchAccess(resource.data.branchId);
       // Staff can create/update
-      allow create: if isStaff();
-      allow update: if isStaff();
+      allow create: if isStaff() && hasBranchAccess(request.resource.data.branchId);
+      allow update: if isStaff() && hasBranchAccess(resource.data.branchId) && hasBranchAccess(request.resource.data.branchId);
       // Manager can delete
-      allow delete: if isManager();
+      allow delete: if isManager() && hasBranchAccess(resource.data.branchId);
     }
 
     // Layaway Orders
     match /layawayOrders/{orderId} {
       // All authenticated users can read all layaway orders
-      allow read: if request.auth != null;
+      allow read: if isInternalUser() && hasBranchAccess(resource.data.branchId);
       // Staff can create/update
-      allow create: if isStaff();
-      allow update: if isStaff();
+      allow create: if isStaff() && hasBranchAccess(request.resource.data.branchId);
+      allow update: if isStaff() && hasBranchAccess(resource.data.branchId) && hasBranchAccess(request.resource.data.branchId);
       // Manager can delete
-      allow delete: if isManager();
+      allow delete: if isManager() && hasBranchAccess(resource.data.branchId);
     }
 
     // Gift Cards
     match /giftCards/{cardId} {
       // All authenticated users can read all gift cards
-      allow read: if request.auth != null;
+      allow read: if isInternalUser() && hasBranchAccess(resource.data.branchId);
       // Staff can create/update
-      allow create: if isStaff();
-      allow update: if isStaff();
+      allow create: if isStaff() && hasBranchAccess(request.resource.data.branchId);
+      allow update: if isStaff() && hasBranchAccess(resource.data.branchId) && hasBranchAccess(request.resource.data.branchId);
       // Manager can delete
-      allow delete: if isManager();
+      allow delete: if isManager() && hasBranchAccess(resource.data.branchId);
     }
 
     // Appointments
     match /appointments/{appointmentId} {
       // All authenticated users can read all appointments
-      allow read: if request.auth != null;
+      allow read: if request.auth != null && hasBranchAccess(resource.data.branchId);
       // Staff can create/update
-      allow create: if isStaff();
-      allow update: if isStaff();
+      allow create: if isStaff() && hasBranchAccess(request.resource.data.branchId);
+      allow update: if isStaff() && hasBranchAccess(resource.data.branchId) && hasBranchAccess(request.resource.data.branchId);
       // Manager can delete
-      allow delete: if isManager();
+      allow delete: if isManager() && hasBranchAccess(resource.data.branchId);
     }
 
     // Offline Transactions
@@ -206,17 +303,38 @@ service cloud.firestore {
 
     // Bank Accounts & Reconciliations
     match /bankAccounts/{accountId} {
-      // All authenticated users can read bank accounts
-      allow read: if request.auth != null;
+      // Business owners and admins can read bank accounts
+      allow read: if isAdmin() || isBusinessOwner();
       // Admins can manage
       allow create, update, delete: if isAdmin();
     }
 
     match /bankReconciliations/{reconciliationId} {
-      // All authenticated users can read reconciliations
-      allow read: if request.auth != null;
+      // Business owners and admins can read reconciliations
+      allow read: if isAdmin() || isBusinessOwner();
       // Admins can manage
       allow create, update, delete: if isAdmin();
+    }
+
+    match /fixedAssets/{assetId} {
+      // Business owners and admins can read fixed assets
+      allow read: if isAdmin() || isBusinessOwner();
+      // Business owners and admins can manage
+      allow create, update, delete: if isAdmin() || isBusinessOwner();
+    }
+
+    match /depreciationEntries/{entryId} {
+      // Business owners and admins can read depreciation history
+      allow read: if isAdmin() || isBusinessOwner();
+      // Business owners and admins can manage
+      allow create, update, delete: if isAdmin() || isBusinessOwner();
+    }
+
+    match /financialSnapshots/{snapshotId} {
+      // Business owners and admins can read balance-sheet snapshots
+      allow read: if isAdmin() || isBusinessOwner();
+      // Business owners and admins can manage
+      allow create, update, delete: if isAdmin() || isBusinessOwner();
     }
 
     // Notifications
@@ -249,43 +367,43 @@ service cloud.firestore {
     // Warehouse Layouts & Pick Lists
     match /warehouseLayouts/{layoutId} {
       // All authenticated users can read warehouse layouts
-      allow read: if request.auth != null;
+      allow read: if isInternalUser();
       // Staff can manage
       allow create, update, delete: if isStaff();
     }
 
     match /pickLists/{pickListId} {
       // All authenticated users can read pick lists
-      allow read: if request.auth != null;
+      allow read: if isInternalUser();
       // Staff can manage
       allow create, update, delete: if isStaff();
     }
 
     // Training & HR related
     match /trainingCourses/{courseId} {
-      // All authenticated users can read training courses
-      allow read: if request.auth != null;
+      // Business owners and admins can read training courses
+      allow read: if isAdmin() || isBusinessOwner();
       // Admins can manage
       allow create, update, delete: if isAdmin();
     }
 
     match /userTrainings/{trainingId} {
       // Users can read their own training
-      allow read: if isOwner(resource.data.userId) || isAdmin();
+      allow read: if isOwner(resource.data.userId) || isAdmin() || isBusinessOwner();
       // Admins can manage
       allow create, update, delete: if isAdmin();
     }
 
     match /performanceEvaluations/{evaluationId} {
       // Users can read their own evaluations
-      allow read: if isOwner(resource.data.userId) || isAdmin();
+      allow read: if isOwner(resource.data.userId) || isAdmin() || isBusinessOwner();
       // Admins can manage
       allow create, update, delete: if isAdmin();
     }
 
     match /timeEntries/{entryId} {
       // Users can read their own time entries
-      allow read: if isOwner(resource.data.userId) || isAdmin();
+      allow read: if isOwner(resource.data.userId) || isAdmin() || isBusinessOwner();
       // Staff can create/update
       allow create, update: if isStaff();
       // Admins can delete
@@ -294,7 +412,7 @@ service cloud.firestore {
 
     match /leaveRequests/{requestId} {
       // Users can read their own leave requests
-      allow read: if isOwner(resource.data.userId) || isAdmin();
+      allow read: if isOwner(resource.data.userId) || isAdmin() || isBusinessOwner();
       // Staff can create/update
       allow create, update: if isStaff();
       // Admins can delete
@@ -302,45 +420,52 @@ service cloud.firestore {
     }
 
     match /skills/{skillId} {
-      // All authenticated users can read skills
-      allow read: if request.auth != null;
+      // Business owners and admins can read skills
+      allow read: if isAdmin() || isBusinessOwner();
       // Admins can manage
       allow create, update, delete: if isAdmin();
     }
 
     match /userSkills/{userSkillId} {
       // Users can read their own skills
-      allow read: if isOwner(resource.data.userId) || isAdmin();
+      allow read: if isOwner(resource.data.userId) || isAdmin() || isBusinessOwner();
       // Admins can manage
       allow create, update, delete: if isAdmin();
     }
 
     match /skillAssessments/{assessmentId} {
       // Users can read their own assessments
-      allow read: if isOwner(resource.data.userId) || isAdmin();
+      allow read: if isOwner(resource.data.userId) || isAdmin() || isBusinessOwner();
       // Admins can manage
       allow create, update, delete: if isAdmin();
     }
 
     match /payrolls/{payrollId} {
       // Users can read their own payroll
-      allow read: if isOwner(resource.data.userId) || isAdmin();
+      allow read: if isOwner(resource.data.userId) || isAdmin() || isBusinessOwner();
       // Admins can manage
       allow create, update, delete: if isAdmin();
     }
     
     // Sales Transactions
     match /sales/{saleId} {
-      // All authenticated users can read all sales (app handles branch filtering)
-      allow read: if request.auth != null;
+      // Internal users can read sales
+      allow read: if isInternalUser() && hasBranchAccess(resource.data.branchId);
+      // Customers can read their own orders via linked customer id or email
+      allow read: if canReadOwnSale();
       // Staff can create sales
-      allow create: if isStaff() && hasRequiredFields(['items', 'totalAmount', 'branchId']);
-      // Prevent modification of completed sales
+      allow create: if isStaff() && hasBranchAccess(request.resource.data.branchId) && hasRequiredFields(['items', 'totalAmount', 'branchId']);
+      // Prevent broad edits to completed sales, but still allow fulfillment updates.
       allow update: if isStaff() &&
-                    resource.data.status != 'completed' &&
-                    request.resource.data.status != 'completed';
+                    hasBranchAccess(resource.data.branchId) &&
+                    hasBranchAccess(request.resource.data.branchId) &&
+                    (
+                      (resource.data.status != 'completed' &&
+                       request.resource.data.status != 'completed') ||
+                      request.writeFields.hasOnly(['fulfillmentStatus', 'trackingNumber', 'carrier'])
+                    );
       // Manager can delete (with audit trail)
-      allow delete: if isManager();
+      allow delete: if isManager() && hasBranchAccess(resource.data.branchId);
     }
     
     // Allow authenticated staff to read the entire sales collection for UI purposes
@@ -352,8 +477,8 @@ service cloud.firestore {
     // Allow authenticated staff to read the entire products collection for UI purposes
     // Also allow unauthenticated users to list products (they'll be filtered client-side)
     match /products {
-      allow read: if request.auth != null && (request.auth.token.admin == true || request.auth.token.staff == true || request.auth.token.manager == true);
-      allow list: if request.auth != null && (request.auth.token.admin == true || request.auth.token.staff == true || request.auth.token.manager == true);
+      allow read: if isInternalUser();
+      allow list: if isInternalUser();
       // Allow unauthenticated users to list products (they'll be filtered client-side)
       allow list: if request.auth == null;
     // Public reads for /products are removed to prevent exposing non-live data.
@@ -362,25 +487,27 @@ service cloud.firestore {
     
     // Customer Data - Privacy sensitive
     match /customers/{customerId} {
-      // All authenticated users can read all customers (app handles filtering)
-      allow read: if request.auth != null;
+      // Internal users can read customers
+      allow read: if isInternalUser();
       // Customers can read their own data
       allow read: if isOwner(customerId);
       // Customers can create their own document during registration (self-registration)
       allow create: if request.auth != null && request.auth.uid == customerId;
+      // Business owner/admin/super-admin can create customer records (CRM/POS)
+      allow create: if isAdmin() || isBusinessOwner();
       // Customers can update their own data (profile updates)
       allow update: if request.auth != null && request.auth.uid == customerId && 
                     !request.resource.data.keys().hasAny(['role', 'status', 'loyaltyPoints', 'loyaltyTier', 'totalPurchases']);
       // Staff can update any customer
       allow update: if isStaff();
-      // Manager can delete
-      allow delete: if isManager();
+      // Admin/business-owner/super-admin can delete
+      allow delete: if isAdmin() || isBusinessOwner();
     }
     
     // Allow authenticated staff to read the entire customers collection for UI purposes
     match /customers {
-      allow read: if request.auth != null;
-      allow list: if request.auth != null;
+      allow read: if isInternalUser();
+      allow list: if isInternalUser();
     }
     
     // Chat Messages - Staff communication
@@ -397,13 +524,13 @@ service cloud.firestore {
     
     // Inventory Logs - Audit trail
     match /inventoryLogs/{logId} {
-      // All authenticated users can read all logs (app handles branch filtering)
-      allow read: if request.auth != null;
+      // Internal users can read all logs
+      allow read: if isInternalUser() && hasBranchAccess(resource.data.branchId);
       // Only staff can create (for audit)
-      allow create: if isStaff();
+      allow create: if isStaff() && hasBranchAccess(request.resource.data.branchId);
       // Prevent modifications to logs (append-only)
       allow update: if false;
-      allow delete: if isManager();
+      allow delete: if isManager() && hasBranchAccess(resource.data.branchId);
     }
     
     // Marketplace Settings - Sensitive
@@ -414,8 +541,8 @@ service cloud.firestore {
     
     // Marketplaces - Registry for all marketplace tabs
     match /marketplaces/{document=**} {
-      // All authenticated users can read marketplaces
-      allow read: if request.auth != null;
+      // Internal users can read marketplaces
+      allow read: if isInternalUser();
       // Only admins can write to marketplace registry
       allow write: if isAdmin();
     }
@@ -454,32 +581,33 @@ service cloud.firestore {
     
     // Expenses & Financial Data
     match /expenses/{expenseId} {
-      // All authenticated users can read all expenses (app handles branch filtering)
-      allow read: if request.auth != null;
-      // Only managers can create
-      allow create: if isManager() && hasRequiredFields(['amount', 'category', 'branchId']);
+      // Business owners and admins can read all expenses
+      allow read: if (isAdmin() || isBusinessOwner()) && hasBranchAccess(resource.data.branchId);
+      // Only business owners and admins can create
+      allow create: if (isAdmin() || isBusinessOwner()) && hasBranchAccess(request.resource.data.branchId) && hasRequiredFields(['amount', 'category', 'branchId']);
       // Prevent modification of approved expenses
-      allow update: if isManager() && resource.data.status != 'approved';
+      allow update: if (isAdmin() || isBusinessOwner()) &&
+                    hasBranchAccess(resource.data.branchId) &&
+                    hasBranchAccess(request.resource.data.branchId) &&
+                    resource.data.status != 'approved';
       // Admin delete only
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() && hasBranchAccess(resource.data.branchId);
     }
     
     // Audit Trail - Immutable
     match /history/{auditId} {
       // All authenticated users can read based on branch and role permissions
       allow read: if request.auth != null && (
-        // Super Admin can read everything
+        // Super Admin and admin can read everything
         isAdmin() ||
-        // Business Owner can read assigned branches
-        (request.auth.token.owner == true && 
-         resource.data.branchId in request.auth.token.assignedBranches) ||
-        // Admin can read all branches
-        (request.auth.token.admin == true) ||
+        // Business owners can read everything for reporting
+        isBusinessOwner() ||
         // Staff can read own branch
         (isStaff() && isBranchStaff(resource.data.branchId))
       );
-      // Only Cloud Functions can write (for immutability)
-      allow create: if false;
+      // Allow append-only audit inserts from authenticated internal users for now.
+      // The current app still writes history directly from the client.
+      allow create: if isInternalUser() && hasBranchAccess(request.resource.data.branchId);
       // Immutable
       allow update, delete: if false;
     }
@@ -492,30 +620,30 @@ service cloud.firestore {
     
     // Settings - App configuration
     match /settings/appSettings {
-      // All authenticated users can read app settings
-      allow read: if request.auth != null;
+      // Internal users can read app settings
+      allow read: if isInternalUser();
       // Only admins can write app settings
       allow write: if isAdmin();
     }
     
     match /settings/appSettings/{document=**} {
-      // All authenticated users can read app settings
-      allow read: if request.auth != null;
+      // Internal users can read app settings
+      allow read: if isInternalUser();
       // Only admins can write app settings
       allow write: if isAdmin();
     }
     
     // Company Info
     match /settings/company {
-      // All authenticated users can read company info
-      allow read: if request.auth != null;
+      // Company info is safe for public/customer read
+      allow read: if true;
       // Only admins can write company info
       allow write: if isAdmin();
     }
     
     match /settings/company/{document=**} {
-      // All authenticated users can read company info
-      allow read: if request.auth != null;
+      // Company info is safe for public/customer read
+      allow read: if true;
       // Only admins can write company info
       allow write: if isAdmin();
     }

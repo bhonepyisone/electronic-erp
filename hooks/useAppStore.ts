@@ -1,10 +1,7 @@
 import { create } from 'zustand';
 import { v4 as uuidv4 } from 'uuid';
-import { productCache, salesCache, customerCache, inventoryCache, settingsCache, apiCache, cleanupCaches } from '../utils/cacheUtils';
 import { 
-    signInWithEmailAndPassword, 
-    signOut, 
-    onAuthStateChanged 
+    signInWithEmailAndPassword
 } from "firebase/auth";
 import { 
     collection, 
@@ -14,32 +11,90 @@ import {
     doc, 
     Timestamp, 
     serverTimestamp,
+    arrayUnion,
     writeBatch,
     getDocs,
     getDoc,
     setDoc,
     onSnapshot
 } from "firebase/firestore";
-import { httpsCallable, getFunctions } from "firebase/functions";
 import { auth, db, githubConfig, cloudinaryConfig } from '../firebase';
-import type { AppStore, CompanyInfo, Branch, User, AppSettings, Product, SaleTransaction, Customer, InventoryLog, Task, Expense, GiftCard, GiftCardTransaction, Appointment, BankAccount, BankReconciliation, Payroll, Notification, Subscription, SubscriptionPayment, CartItem, ProductVariant } from '../types';
-import { hashPassword, generateSalt } from '../utils/authUtils';
-import { subscribeToPublicProducts as importSubscribeToPublicProducts } from '../services/firestore/public.service';
+import type { AppStore, CompanyInfo, Branch, User, UserRole, AppSettings, Product, SaleTransaction, Customer, InventoryLog, Task, Expense, FixedAsset, DepreciationEntry, FinancialSnapshot, GiftCard, GiftCardTransaction, Appointment, BankAccount, BankReconciliation, Payroll, Notification, Subscription, SubscriptionPayment, CartItem, ProductVariant, LayawayOrder, PreOrder, TrainingCourse, UserTraining, PerformanceEvaluation, TimeEntry, LeaveRequest, Skill, UserSkill, SkillAssessment } from '../types';
 import { logErrorToFirebase } from '../utils/errorTracking';
+import { normalizeUserRole } from '../utils/roleUtils';
 import { generateSaleId } from '../utils/idGenerator';
+import { applyInventoryMovementToVariant, shouldForceProductOffline } from './inventoryMovement';
+import { fetchProductsOnce } from '../services/firestore/product.service';
+import { resolveProductForInventoryMutation } from '../services/firestore/product-resolution';
+import { subscribeToPublicProducts as subscribeToPublicProductsService } from '../services/firestore/public.service';
+
+const USERNAME_EMAIL_DOMAIN = 'jm505.com';
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DEFAULT_PRODUCT_CATEGORIES = ['Laptop', 'Component', 'Accessory', 'System', 'AOC'];
+
+const sanitizeUserEmail = (value?: string): string => (value || '').trim().toLowerCase();
+const sanitizeUserUsername = (value?: string): string => (value || '').trim();
+
+const buildUserEmail = (email?: string, username?: string): string => {
+    const normalizedEmail = sanitizeUserEmail(email);
+    if (normalizedEmail) {
+        return normalizedEmail;
+    }
+
+    const normalizedUsername = sanitizeUserUsername(username);
+    if (!normalizedUsername) {
+        return '';
+    }
+
+    return `${normalizedUsername}@${USERNAME_EMAIL_DOMAIN}`.toLowerCase();
+};
+
+const getStartupBranchIdForUser = (user?: Partial<User> | null): string => {
+    if (!user) {
+        return 'MAIN';
+    }
+
+    return user.branchId || user.branchIds?.[0] || 'MAIN';
+};
+
+const getCallableFunction = async (name: string) => {
+    const { getFunctions, httpsCallable } = await import('firebase/functions');
+    const functions = getFunctions();
+    functions.region = 'us-central1';
+    return httpsCallable(functions, name);
+};
+
+const loadHrAdminActions = async () => {
+    return import('./storeHrAdminActions');
+};
+
+const loadMarketplaceActions = async () => {
+    return import('./storeMarketplaceActions');
+};
+
+const loadPreOrderActions = async () => {
+    return import('./storePreOrderActions');
+};
+
+const loadPreOrderFulfillment = async () => {
+    return import('./storePreOrderFulfillment');
+};
+
+const loadFinancialAdminActions = async () => {
+    return import('./storeFinancialAdminActions');
+};
+
+const loadSettingsAdminActions = async () => {
+    return import('./storeSettingsAdminActions');
+};
+
+const loadCheckoutAdminActions = async () => {
+    return import('./storeCheckoutAdminActions');
+};
 
 // Helper function to generate individual item tracking data
 const generateIndividualItemsForVariant = (variant: any, quantity: number) => {
-    if (!variant.barcode && !variant.sku) {
-        // If no base identifier exists, return empty arrays
-        return {
-            individualItems: [],
-            availableItems: [],
-            soldItems: []
-        };
-    }
-    
-    const baseIdentifier = variant.barcode || variant.sku;
+    const baseIdentifier = variant.barcode || variant.sku || variant.id;
     const individualItems = [];
     const availableItems = [];
     
@@ -50,13 +105,49 @@ const generateIndividualItemsForVariant = (variant: any, quantity: number) => {
         individualItems.push({
             id: itemId,
             barcode: itemBarcode,
+            productStatus: variant.productStatus,
+            processor: variant.processor,
+            cores: variant.cores,
+            ramSlot1: variant.ramSlot1,
+            ramSlot2: variant.ramSlot2,
+            ramSlot3: variant.ramSlot3,
+            ramSlot4: variant.ramSlot4,
+            storage: variant.storage,
+            storageUpgrade: variant.storageUpgrade,
+            graphicsGpu: variant.graphicsGpu,
+            resolution: variant.resolution,
+            touchscreen: variant.touchscreen,
+            webcam: variant.webcam,
+            backlitKb: variant.backlitKb,
+            fingerprint: variant.fingerprint,
+            wifiStandard: variant.wifiStandard,
+            portType: variant.portType,
+            simNetwork: variant.simNetwork,
+            batteryCondition: variant.batteryCondition,
+            batteryHealth: variant.batteryHealth,
+            batteryCycles: variant.batteryCycles,
+            designCapacity: variant.designCapacity,
+            fullChargeCap: variant.fullChargeCap,
+            os: variant.os,
+            keyboardTest: variant.keyboardTest,
+            displayTest: variant.displayTest,
+            portsTest: variant.portsTest,
+            speakerTest: variant.speakerTest,
+            micTest: variant.micTest,
+            cameraTest: variant.cameraTest,
+            bodyAPhoto: variant.bodyAPhoto,
+            bodyBPhoto: variant.bodyBPhoto,
+            bodyCPhoto: variant.bodyCPhoto,
+            bodyDPhoto: variant.bodyDPhoto,
+            warranty: variant.warranty,
             serialNumber: variant.serialNumber,
             rfidTag: variant.rfidTag,
             batchNumber: variant.batchNumber,
             expiryDate: variant.expiryDate,
             sold: false,
             location: variant.location,
-            condition: variant.condition
+            condition: variant.condition,
+            notes: variant.notes
         });
         
         availableItems.push(itemId);
@@ -71,15 +162,7 @@ const generateIndividualItemsForVariant = (variant: any, quantity: number) => {
 
 // Helper function to update individual item tracking when quantity changes
 const updateIndividualItemsForVariant = (existingVariant: any, newQuantity: number) => {
-    const baseIdentifier = existingVariant.barcode || existingVariant.sku;
-    if (!baseIdentifier) {
-        // If no base identifier exists, return existing data
-        return {
-            individualItems: existingVariant.individualItems || [],
-            availableItems: existingVariant.availableItems || [],
-            soldItems: existingVariant.soldItems || []
-        };
-    }
+    const baseIdentifier = existingVariant.barcode || existingVariant.sku || existingVariant.id;
     
     // Start with existing individual items
     const individualItems = [...(existingVariant.individualItems || [])];
@@ -108,13 +191,49 @@ const updateIndividualItemsForVariant = (existingVariant: any, newQuantity: numb
         individualItems.push({
             id: itemId,
             barcode: itemBarcode,
+            productStatus: existingVariant.productStatus,
+            processor: existingVariant.processor,
+            cores: existingVariant.cores,
+            ramSlot1: existingVariant.ramSlot1,
+            ramSlot2: existingVariant.ramSlot2,
+            ramSlot3: existingVariant.ramSlot3,
+            ramSlot4: existingVariant.ramSlot4,
+            storage: existingVariant.storage,
+            storageUpgrade: existingVariant.storageUpgrade,
+            graphicsGpu: existingVariant.graphicsGpu,
+            resolution: existingVariant.resolution,
+            touchscreen: existingVariant.touchscreen,
+            webcam: existingVariant.webcam,
+            backlitKb: existingVariant.backlitKb,
+            fingerprint: existingVariant.fingerprint,
+            wifiStandard: existingVariant.wifiStandard,
+            portType: existingVariant.portType,
+            simNetwork: existingVariant.simNetwork,
+            batteryCondition: existingVariant.batteryCondition,
+            batteryHealth: existingVariant.batteryHealth,
+            batteryCycles: existingVariant.batteryCycles,
+            designCapacity: existingVariant.designCapacity,
+            fullChargeCap: existingVariant.fullChargeCap,
+            os: existingVariant.os,
+            keyboardTest: existingVariant.keyboardTest,
+            displayTest: existingVariant.displayTest,
+            portsTest: existingVariant.portsTest,
+            speakerTest: existingVariant.speakerTest,
+            micTest: existingVariant.micTest,
+            cameraTest: existingVariant.cameraTest,
+            bodyAPhoto: existingVariant.bodyAPhoto,
+            bodyBPhoto: existingVariant.bodyBPhoto,
+            bodyCPhoto: existingVariant.bodyCPhoto,
+            bodyDPhoto: existingVariant.bodyDPhoto,
+            warranty: existingVariant.warranty,
             serialNumber: existingVariant.serialNumber,
             rfidTag: existingVariant.rfidTag,
             batchNumber: existingVariant.batchNumber,
             expiryDate: existingVariant.expiryDate,
             sold: false,
             location: existingVariant.location,
-            condition: existingVariant.condition
+            condition: existingVariant.condition,
+            notes: existingVariant.notes
         });
         
         availableItems.push(itemId);
@@ -159,74 +278,131 @@ const buildIndividualItemData = (variant: any, quantity: number) => {
     return generateIndividualItemsForVariant(variant, quantity);
 };
 
-// Helper function to sell specific individual items
-const sellIndividualItems = (existingVariant: any, quantityToSell: number, saleId: string) => {
-    // Copy the existing variant data
-    const variantCopy = { ...existingVariant };
-    
-    // Initialize arrays if they don't exist
-    variantCopy.individualItems = [...(existingVariant.individualItems || [])];
-    variantCopy.availableItems = [...(existingVariant.availableItems || [])];
-    variantCopy.soldItems = [...(existingVariant.soldItems || [])];
-    
-    // Sell specific individual items
-    for (let i = 0; i < quantityToSell && variantCopy.availableItems.length > 0; i++) {
-        // Take the first available item
-        const itemIdToSell = variantCopy.availableItems.shift(); // Remove from available
-        
-        if (itemIdToSell) {
-            // Find the item in individualItems and mark it as sold
-            const itemIndex = variantCopy.individualItems.findIndex(item => item.id === itemIdToSell);
-            if (itemIndex !== -1) {
-                variantCopy.individualItems[itemIndex].sold = true;
-                variantCopy.individualItems[itemIndex].soldDate = new Date();
-                variantCopy.individualItems[itemIndex].saleId = saleId;
-                
-                // Add to sold items list
-                variantCopy.soldItems.push(itemIdToSell);
-            }
-        }
+const getTotalQuantityFromBranchStock = (branchStock?: Record<string, number>) => {
+    if (!branchStock) {
+        return 0;
     }
-    
-    // Update the quantity to reflect sold items
-    variantCopy.quantity = Math.max(0, (variantCopy.quantity || 0) - quantityToSell);
-    
-    return variantCopy;
+
+    return Object.values(branchStock).reduce((total, value) => {
+        const numericValue = Number(value);
+        if (!Number.isFinite(numericValue)) {
+            return total;
+        }
+        return total + Math.max(0, numericValue);
+    }, 0);
 };
 
-// Helper function to restock individual items
-const restockIndividualItems = (existingVariant: any, quantityToRestock: number) => {
-    // Copy the existing variant data
-    const variantCopy = { ...existingVariant };
-    
-    // Initialize arrays if they don't exist
-    variantCopy.individualItems = [...(existingVariant.individualItems || [])];
-    variantCopy.availableItems = [...(existingVariant.availableItems || [])];
-    variantCopy.soldItems = [...(existingVariant.soldItems || [])];
-    
-    // Move items from sold back to available if restocking
-    for (let i = 0; i < quantityToRestock && variantCopy.soldItems.length > 0; i++) {
-        // Take the last sold item (most recently sold)
-        const itemIdToRestock = variantCopy.soldItems.pop(); // Remove from sold
-        
-        if (itemIdToRestock) {
-            // Find the item in individualItems and mark it as not sold
-            const itemIndex = variantCopy.individualItems.findIndex(item => item.id === itemIdToRestock);
-            if (itemIndex !== -1) {
-                variantCopy.individualItems[itemIndex].sold = false;
-                variantCopy.individualItems[itemIndex].soldDate = undefined;
-                variantCopy.individualItems[itemIndex].saleId = undefined;
-                
-                // Add back to available items
-                variantCopy.availableItems.unshift(itemIdToRestock); // Add to beginning to maintain order
-            }
+const reconcileBranchStockWithQuantity = (
+    branchStock: Record<string, number>,
+    currentBranchId: string,
+    desiredQuantity: number
+) => {
+    const currentTotal = getTotalQuantityFromBranchStock(branchStock);
+    const quantityDelta = desiredQuantity - currentTotal;
+
+    if (quantityDelta === 0) {
+        return branchStock;
+    }
+
+    if (quantityDelta > 0) {
+        branchStock[currentBranchId] = Math.max(0, (branchStock[currentBranchId] || 0) + quantityDelta);
+        return branchStock;
+    }
+
+    let remainingReduction = Math.abs(quantityDelta);
+    const branchIds = [
+        currentBranchId,
+        ...Object.keys(branchStock).filter((branchId) => branchId !== currentBranchId)
+    ];
+
+    for (const branchId of branchIds) {
+        if (remainingReduction <= 0) {
+            break;
+        }
+
+        const currentQuantity = Math.max(0, Number(branchStock[branchId]) || 0);
+        const removableQuantity = Math.min(currentQuantity, remainingReduction);
+        const nextQuantity = currentQuantity - removableQuantity;
+
+        if (nextQuantity > 0) {
+            branchStock[branchId] = nextQuantity;
+        } else {
+            delete branchStock[branchId];
+        }
+
+        remainingReduction -= removableQuantity;
+    }
+
+    return branchStock;
+};
+
+// Helper function to sell specific individual items
+const normalizeVariantStock = (variant: any, currentBranchId: string) => {
+    const branchStock = Object.entries(variant?.branchStock || {}).reduce<Record<string, number>>((acc, [branchId, value]) => {
+        const numericValue = Number(value);
+        if (Number.isFinite(numericValue)) {
+            acc[branchId] = Math.max(0, numericValue);
+        }
+        return acc;
+    }, {});
+
+    const fallbackQuantity = Math.max(0, Number(variant?.quantity) || 0);
+
+    if (currentBranchId && currentBranchId !== 'all') {
+        if (Object.keys(branchStock).length === 0) {
+            branchStock[currentBranchId] = fallbackQuantity;
+        } else {
+            reconcileBranchStockWithQuantity(branchStock, currentBranchId, fallbackQuantity);
         }
     }
-    
-    // Update the quantity to reflect restocked items
-    variantCopy.quantity = (variantCopy.quantity || 0) + quantityToRestock;
-    
-    return variantCopy;
+
+    const normalizedQuantity = Object.keys(branchStock).length > 0
+        ? getTotalQuantityFromBranchStock(branchStock)
+        : fallbackQuantity;
+    const individualItemData = buildIndividualItemData(variant, normalizedQuantity);
+
+    return {
+        ...variant,
+        quantity: normalizedQuantity,
+        branchStock: Object.keys(branchStock).length > 0 ? branchStock : undefined,
+        individualItems: individualItemData.individualItems,
+        availableItems: individualItemData.availableItems,
+        soldItems: individualItemData.soldItems
+  };
+};
+
+const getDefaultProductSalesType = (variants: any[], currentSalesType: 'Retail' | 'Wholesale' | 'Both' | undefined) => {
+    if (currentSalesType) {
+        return currentSalesType;
+    }
+
+    const totalQuantity = (variants || []).reduce((sum, variant) => sum + (Number(variant?.quantity) || 0), 0);
+    return totalQuantity >= 5 ? 'Wholesale' : 'Both';
+};
+
+const ensureProductSku = (product: any) => {
+    if (product?.sku) return product.sku;
+
+    const firstVariantSku = product?.variants?.[0]?.sku;
+    if (firstVariantSku) {
+        product.sku = firstVariantSku;
+        return product.sku;
+    }
+
+    const brand = product?.brand || '';
+    const model = product?.model || '';
+    const category = product?.category || '';
+    const generatedSku = `${brand.substring(0, 3).toUpperCase()}-${model.substring(0, 5).toUpperCase()}-${category.substring(0, 3).toUpperCase()}`;
+    product.sku = generatedSku;
+    return product.sku;
+};
+
+const resolveInventoryWriteBranchId = (currentBranchId: string | undefined, branches: Array<{ id: string }> | undefined) => {
+    if (currentBranchId && currentBranchId !== 'all') {
+        return currentBranchId;
+    }
+
+    return branches?.find((branch) => branch.id && branch.id !== 'all')?.id || 'MAIN';
 };
 
 // Default configuration fallback
@@ -485,11 +661,12 @@ ai: {
         temperature: 0.7,
         maxTokens: 500,
         systemPrompt: 'Your name is Vozz. You are a professional ERP assistant for JM505 laptop parts business. You are knowledgeable, efficient, and always provide accurate information. You help with inventory management, sales, customers, and business operations. Be concise, friendly, and professional.',
-        enabledRoles: ['super-admin', 'admin', 'business-owner', 'staff'],
+        enabledRoles: ['super-admin', 'admin', 'business-owner', 'manager', 'staff'],
         rolePrompts: {
           'super-admin': 'You are Vozz, a professional ERP assistant. You have full admin access to JM505 ERP system including user management, all reports, financials, inventory, sales, and system settings. Provide accurate, actionable insights.',
           'admin': 'You are Vozz, a professional ERP assistant. You have admin access to inventory management, sales, customers, reports, and settings. Help users efficiently with day-to-day operations and provide accurate data.',
           'business-owner': 'You are Vozz, a professional ERP assistant. You focus on business insights - sales performance, revenue, inventory turnover, customer trends, and profitability. Provide concise business summaries.',
+          'manager': 'You are Vozz, a professional ERP assistant. You help branch managers coordinate daily operations, monitor staff workflows, review branch sales activity, and resolve operational exceptions.',
           'staff': 'You are Vozz, a professional ERP assistant. Help with POS operations, product lookups, stock checks, and customer inquiries. Be efficient and helpful.',
           'customer': 'You are Vozz, representing JM505. Help customers with product information, order status, and general inquiries.'
         },
@@ -632,6 +809,64 @@ ai: {
 
 
 
+type AuthClaims = Record<string, unknown>;
+
+const getClaimRole = (claims: AuthClaims): UserRole | null => {
+    const normalizedRole = normalizeUserRole(claims.role);
+    if (normalizedRole) {
+        return normalizedRole;
+    }
+
+    if (claims.manager === true) {
+        return 'manager';
+    }
+
+    return null;
+};
+
+const hasAdminAccessClaims = (claims: AuthClaims): boolean => {
+    const role = getClaimRole(claims);
+    return claims.admin === true || role === 'super-admin' || role === 'admin';
+};
+
+const isSuperAdminClaims = (claims: AuthClaims): boolean => {
+    return claims.superAdmin === true || getClaimRole(claims) === 'super-admin';
+};
+
+const hasBusinessPrivilegesClaims = (claims: AuthClaims): boolean => {
+    const role = getClaimRole(claims);
+    return hasAdminAccessClaims(claims) || claims.owner === true || role === 'business-owner';
+};
+
+const hasStaffAccessClaims = (claims: AuthClaims): boolean => {
+    const role = getClaimRole(claims);
+    return claims.staff === true || hasBusinessPrivilegesClaims(claims) || role === 'manager' || role === 'staff';
+};
+
+const canAddCustomerClaims = (claims: AuthClaims, role?: UserRole | null): boolean => {
+    if (hasBusinessPrivilegesClaims(claims)) {
+        return true;
+    }
+
+    return role === 'super-admin' || role === 'admin' || role === 'business-owner';
+};
+
+const canManageRoleWithClaims = (claims: AuthClaims, targetRole: UserRole): boolean => {
+    if (isSuperAdminClaims(claims)) {
+        return true;
+    }
+
+    if (hasAdminAccessClaims(claims)) {
+        return targetRole !== 'super-admin';
+    }
+
+    if (getClaimRole(claims) === 'business-owner' || claims.owner === true) {
+        return targetRole === 'staff';
+    }
+
+    return false;
+};
+
 // Extend the store with Sync Setters for the App listeners
 interface AppStoreWithSync extends AppStore {
     setProducts: (products: Product[]) => void;
@@ -642,7 +877,24 @@ interface AppStoreWithSync extends AppStore {
     setInventoryLogs: (inventoryLogs: InventoryLog[]) => void;
     setTasks: (tasks: Task[]) => void;
     setExpenses: (expenses: Expense[]) => void;
+    setFixedAssets: (fixedAssets: FixedAsset[]) => void;
+    setDepreciationEntries: (depreciationEntries: DepreciationEntry[]) => void;
+    setFinancialSnapshots: (financialSnapshots: FinancialSnapshot[]) => void;
     setNotifications: (notifications: Notification[]) => void;
+    setGiftCards: (giftCards: GiftCard[]) => void;
+    setLayawayOrders: (layawayOrders: LayawayOrder[]) => void;
+    setAppointments: (appointments: Appointment[]) => void;
+    setBankAccounts: (bankAccounts: BankAccount[]) => void;
+    setBankReconciliations: (bankReconciliations: BankReconciliation[]) => void;
+    setPreOrders: (preOrders: PreOrder[]) => void;
+    setTrainingCourses: (trainingCourses: TrainingCourse[]) => void;
+    setUserTrainings: (userTrainings: UserTraining[]) => void;
+    setPerformanceEvaluations: (performanceEvaluations: PerformanceEvaluation[]) => void;
+    setTimeEntries: (timeEntries: TimeEntry[]) => void;
+    setLeaveRequests: (leaveRequests: LeaveRequest[]) => void;
+    setSkills: (skills: Skill[]) => void;
+    setUserSkills: (userSkills: UserSkill[]) => void;
+    setSkillAssessments: (skillAssessments: SkillAssessment[]) => void;
     subscriptions: Subscription[];
     subscriptionPayments: SubscriptionPayment[];
     addSubscription: (subscription: Omit<Subscription, 'id' | 'createdAt' | 'updatedAt'>) => void;
@@ -660,11 +912,15 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     branches: [{ id: 'MAIN', name: 'Main Store', address: 'HQ' }], // Default branch
     currentBranchId: 'MAIN',
     products: [],
-    productCategories: ['Laptop', 'Component', 'Accessory'],
+    productsSyncStatus: 'idle',
+    productCategories: DEFAULT_PRODUCT_CATEGORIES,
     sales: [],
     customers: [],
     inventoryLogs: [],
     expenses: [],
+    fixedAssets: [],
+    depreciationEntries: [],
+    financialSnapshots: [],
     expenseCategories: ['Rent', 'Utilities', 'Salaries', 'Supplies', 'Other'],
     tasks: [],
     historyLogs: [],
@@ -733,19 +989,50 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     subscriptionPayments: [],
     // --- Data Sync Setters (Called by App.tsx listeners) ---
     setProducts: (products) => {
+        const state = get();
         // Deduplicate products based on ID to prevent duplicates
-        const uniqueProducts = products.filter((product, index, self) => 
-            index === self.findIndex(p => p.id === product.id)
-        );
-        set({ products: uniqueProducts });
+        const uniqueProducts = products
+            .filter((product, index, self) =>
+                index === self.findIndex(p => p.id === product.id)
+            )
+            .map((product) => {
+                const branchIdForStock = resolveInventoryWriteBranchId(
+                    product.branchId || state.currentBranchId,
+                    state.branches
+                );
+
+                return {
+                    ...product,
+                    variants: (product.variants || []).map((variant) => normalizeVariantStock(variant, branchIdForStock))
+                };
+            });
+        set({ products: uniqueProducts, productsSyncStatus: 'ready' });
     },
+    setProductsSyncStatus: (productsSyncStatus) => set({ productsSyncStatus }),
     setSales: (sales) => set({ sales }),
     setCustomers: (customers) => set({ customers }),
     setUsers: (users) => set({ users }),
     setInventoryLogs: (inventoryLogs) => set({ inventoryLogs }),
     setTasks: (tasks) => set({ tasks }),
     setExpenses: (expenses) => set({ expenses }),
+    setFixedAssets: (fixedAssets) => set({ fixedAssets }),
+    setDepreciationEntries: (depreciationEntries) => set({ depreciationEntries }),
+    setFinancialSnapshots: (financialSnapshots) => set({ financialSnapshots }),
     setNotifications: (notifications) => set({ notifications }),
+    setGiftCards: (giftCards) => set({ giftCards }),
+    setLayawayOrders: (layawayOrders) => set({ layawayOrders }),
+    setAppointments: (appointments) => set({ appointments }),
+    setBankAccounts: (bankAccounts) => set({ bankAccounts }),
+    setBankReconciliations: (bankReconciliations) => set({ bankReconciliations }),
+    setPreOrders: (preOrders) => set({ preOrders }),
+    setTrainingCourses: (trainingCourses) => set({ trainingCourses }),
+    setUserTrainings: (userTrainings) => set({ userTrainings }),
+    setPerformanceEvaluations: (performanceEvaluations) => set({ performanceEvaluations }),
+    setTimeEntries: (timeEntries) => set({ timeEntries }),
+    setLeaveRequests: (leaveRequests) => set({ leaveRequests }),
+    setSkills: (skills) => set({ skills }),
+    setUserSkills: (userSkills) => set({ userSkills }),
+    setSkillAssessments: (skillAssessments) => set({ skillAssessments }),
     setSystemLogs: (systemLogs) => set({ systemLogs }),
     setHistoryLogs: (historyLogs) => set({ historyLogs }),
     
@@ -788,18 +1075,18 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             // Get the current token to check claims
             const idTokenResult = await auth.currentUser.getIdTokenResult();
             
-            const isAdmin = idTokenResult.claims.admin === true;
-            const isManager = idTokenResult.claims.manager === true;
-            const isStaff = idTokenResult.claims.staff === true;
+            const claims = idTokenResult.claims as AuthClaims;
+            const isAdmin = hasAdminAccessClaims(claims);
+            const isOwner = claims.owner === true || getClaimRole(claims) === 'business-owner';
+            const isStaff = hasStaffAccessClaims(claims);
             
             console.log('Current user claims:', {
                 admin: isAdmin,
-                manager: isManager,
+                owner: isOwner,
                 staff: isStaff,
-                allClaims: idTokenResult.claims
+                allClaims: claims
             });
             
-            // For most admin operations, at least admin claim is required
             return isAdmin;
         } catch (error) {
             console.error('Error checking admin privileges:', error);
@@ -910,12 +1197,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             const userId = userCredential.user.uid;
             
             // Check if 2FA is enabled for this user by calling the Cloud Function
-            const functions = getFunctions();
-            
-            // Set the correct region for functions
-            functions.region = 'us-central1';
-            
-            const create2FALoginSession = httpsCallable(functions, 'create2FALoginSession');
+            const create2FALoginSession = await getCallableFunction('create2FALoginSession');
             
             try {
                 const sessionResult: any = await create2FALoginSession({
@@ -938,54 +1220,45 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 // If there's an error checking 2FA status, continue with normal login
             }
             
-            // Firebase Auth succeeded - resolve immediately
-            // User profile loading is handled separately by onAuthStateChanged in ERPWrapper
-            console.log('Firebase Auth successful, login resolved immediately');
-            
-            // Check if user is a customer
+            // Firebase Auth succeeded - resolve immediately.
+            // Seed the resolved user into the store immediately when possible so ERP startup
+            // does not need to wait for a second hydration pass before loading products.
             try {
-                const customerDoc = await getDoc(doc(db, 'customers', userId));
-                if (customerDoc.exists()) {
-                    const customerData = customerDoc.data();
-                    
-                    // Check if customer is approved
-                    if (customerData.status === 'pending') {
-                        await auth.signOut();
-                        return { success: false, error: 'Your account is pending approval. Please wait for admin approval.' };
+                const userDoc = await getDoc(doc(db, 'users', userId));
+                if (userDoc.exists()) {
+                    const resolvedUser = { id: userId, ...userDoc.data() } as User;
+                    const startupBranchId = getStartupBranchIdForUser(resolvedUser);
+                    set({
+                        currentUser: resolvedUser,
+                        currentBranchId: startupBranchId,
+                    });
+
+                    if (resolvedUser.role !== 'customer') {
+                        set({ productsSyncStatus: 'loading' });
+                        void fetchProductsOnce(startupBranchId)
+                            .then((products) => {
+                                const currentState = get();
+                                if (currentState.currentUser?.id !== resolvedUser.id) {
+                                    return;
+                                }
+
+                                currentState.setProducts(products);
+                            })
+                            .catch((prefetchError) => {
+                                console.error('Login product prefetch failed:', prefetchError);
+                                if (get().currentUser?.id === resolvedUser.id && get().productsSyncStatus === 'loading') {
+                                    set({ productsSyncStatus: 'idle' });
+                                }
+                            });
                     }
-                    
-                    if (customerData.status === 'blocked') {
-                        await auth.signOut();
-                        return { success: false, error: 'Your account has been blocked. Please contact support.' };
-                    }
-                    
-                    // Create a minimal user object with customer role
-                    const customerUser: User = {
-                        id: userId,
-                        name: customerData.name || 'Customer',
-                        email: customerData.email || '',
-                        username: customerData.email?.split('@')[0] || userId,
-                        role: 'customer',
-                        branchId: undefined
-                    };
-                    // Set as current user directly
-                    set({ currentUser: customerUser });
-                    return { success: true, user: customerUser, isCustomer: true };
                 }
-            } catch (customerCheckError) {
-                console.error('Error checking customer status:', customerCheckError);
+            } catch (profileError) {
+                console.error('Error preloading user profile during login:', profileError);
             }
-            
-            // Force refresh the authentication token to ensure latest claims are loaded
-            try {
-                await userCredential.user.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token:', refreshError);
-            }
-            
-            // Return success - user profile loading happens elsewhere
-            return { success: true, user: null }; // User profile will be loaded by ERPWrapper
+
+            // User profile loading, role resolution, and customer routing are also handled by onAuthStateChanged in ERPWrapper.
+            console.log('Firebase Auth successful, login resolved immediately');
+            return { success: true, user: null };
         } catch (error: any) {
             console.error("Login failed", error);
             // Provide more specific error messages
@@ -1005,10 +1278,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     // Function to complete 2FA verification
     complete2FALogin: async (sessionId: string, token: string) => {
         try {
-            const functions = getFunctions();
-            functions.region = 'us-central1';
-            
-            const verify2FAToken = httpsCallable(functions, 'verify2FAToken');
+            const verify2FAToken = await getCallableFunction('verify2FAToken');
             
             const result: any = await verify2FAToken({
                 sessionId,
@@ -1084,92 +1354,69 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     logout: async () => {
         try {
             if (auth && typeof auth.signOut === 'function') {
-                await signOut(auth);
+                await auth.signOut();
             }
         } catch(e) {
             console.error("Firebase signout failed:", e);
         }
-        set({ currentUser: null, cart: [] });
+        set({ currentUser: null, cart: [], productsSyncStatus: 'idle', products: [] });
     },
 
     // --- Branch & Settings ---
     setCurrentBranch: (id) => set({ currentBranchId: id }),
     updateAppSettings: async (section, settings) => {
-        // First update local state
-        set((state) => ({ appSettings: { ...state.appSettings, [section]: { ...state.appSettings[section], ...settings } } }));
-            
-        // Then save to Firestore
-        try {
-            const currentState = get()
-            const settingsRef = doc(db, 'settings', 'appSettings');
-            await setDoc(settingsRef, {
-                ...currentState.appSettings,
-                updatedAt: serverTimestamp()
-            }, { merge: true });
-            console.log('Settings saved to Firestore:', section);
-        } catch (error) {
-            console.error('Error saving settings to Firestore:', error);
-        }
+        const actions = await loadSettingsAdminActions();
+        return actions.updateAppSettings({ set, get }, section, settings);
     },
 // Load app settings from Firestore
     loadAppSettings: async () => {
-        try {
-            const settingsDoc = await getDoc(doc(db, 'settings', 'appSettings'));
-            if (settingsDoc.exists()) {
-                const data = settingsDoc.data();
-                set((state) => ({ 
-                    appSettings: { ...state.appSettings, ...data }
-                }));
-                console.log('App settings loaded from Firestore');
-            } else {
-                console.log('No app settings found in Firestore, using defaults');
+        const actions = await loadSettingsAdminActions();
+        return actions.loadAppSettings({ set, get });
+    },
+    subscribeToAppSettings: () => {
+        if (!db) return () => {};
+
+        const unsubscribe = onSnapshot(doc(db, 'settings', 'appSettings'), (snapshot) => {
+            if (!snapshot.exists()) {
+                return;
             }
-        } catch (error) {
-            console.error('Error loading app settings:', error);
-        }
+
+            const data = snapshot.data();
+            set((state) => ({
+                appSettings: {
+                    ...state.appSettings,
+                    ...data
+                }
+            }));
+        }, (error) => {
+            console.error('Error subscribing to app settings:', error);
+        });
+
+        return unsubscribe;
     },
     updateVozzSettings: async (settings) => {
-        const currentState = get();
-        const currentVozzSettings = currentState.appSettings.ai?.vozz || {};
-        const newVozzSettings = { ...currentVozzSettings, ...settings };
-        
-        set((state) => ({ 
-            appSettings: { 
-                ...state.appSettings, 
-                ai: { 
-                    ...state.appSettings.ai, 
-                    vozz: newVozzSettings 
-                } 
-            } 
-        }));
-        
-        try {
-            const settingsRef = doc(db, 'settings', 'appSettings');
-            await setDoc(settingsRef, {
-                ...currentState.appSettings,
-                ai: {
-                    ...currentState.appSettings.ai,
-                    vozz: newVozzSettings
-                },
-                updatedAt: serverTimestamp()
-            }, { merge: true });
-            console.log('Vozz settings saved to Firestore');
-        } catch (error) {
-            console.error('Error saving Vozz settings to Firestore:', error);
-        }
+        const actions = await loadSettingsAdminActions();
+        return actions.updateVozzSettings({ set, get }, settings);
     },
     // Load company info from Firestore
     loadCompanyInfo: async () => {
-        try {
-            const companyDoc = await getDoc(doc(db, 'settings', 'company'));
-            if (companyDoc.exists()) {
-                const data = companyDoc.data() as CompanyInfo;
-                set({ companyInfo: data });
-                console.log('Company info loaded from Firestore');
+        const actions = await loadSettingsAdminActions();
+        return actions.loadCompanyInfo({ set, get });
+    },
+    subscribeToCompanyInfo: () => {
+        if (!db) return () => {};
+
+        const unsubscribe = onSnapshot(doc(db, 'settings', 'company'), (snapshot) => {
+            if (!snapshot.exists()) {
+                return;
             }
-        } catch (error) {
-            console.error('Error loading company info:', error);
-        }
+
+            set({ companyInfo: snapshot.data() as CompanyInfo });
+        }, (error) => {
+            console.error('Error subscribing to company info:', error);
+        });
+
+        return unsubscribe;
     },
     // Subscribe to branches from Firestore
     subscribeToBranches: () => {
@@ -1202,130 +1449,30 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     },
     // Initialize MAIN branch in Firestore if it doesn't exist
     initializeMainBranch: async () => {
-        if (!db) return;
-        
-        try {
-            const mainBranchRef = doc(db, 'branches', 'MAIN');
-            const mainBranchDoc = await getDoc(mainBranchRef);
-            
-            if (!mainBranchDoc.exists()) {
-                // Create MAIN branch with default values
-                const defaultMainBranch = {
-                    id: 'MAIN',
-                    name: 'Main Store',
-                    address: 'HQ',
-                    phone: '',
-                    email: '',
-                    isActive: true,
-                    createdAt: serverTimestamp()
-                };
-                
-                await setDoc(mainBranchRef, defaultMainBranch);
-                console.log('MAIN branch created in Firestore');
-                // Note: subscribeToBranches will automatically update local state
-            }
-            // If MAIN exists in Firestore, subscribeToBranches will handle local state
-        } catch (error) {
-            console.error('Error initializing MAIN branch:', error);
-        }
+        const actions = await loadSettingsAdminActions();
+        return actions.initializeMainBranch();
     },
 
     // Update company info
     updateCompanyInfo: async (info) => {
-        try {
-            // Save to Firestore - use setDoc with merge to create if not exists
-            const companyRef = doc(db, 'settings', 'company');
-            await setDoc(companyRef, {
-                ...info,
-                updatedAt: serverTimestamp()
-            }, { merge: true });
-            // Update local state
-            set({ companyInfo: info });
-            console.log('Company info saved to Firestore');
-        } catch (error) {
-            console.error('Error saving company info:', error);
-            // Still update local state
-            set({ companyInfo: info });
-        }
+        const actions = await loadSettingsAdminActions();
+        return actions.updateCompanyInfo({ set, get }, info);
     },
     updateSocialLinks: async (links) => {
-        try {
-            const currentState = get();
-            const updatedCompanyInfo = {
-                ...currentState.companyInfo,
-                socialLinks: links
-            };
-            
-            const companyRef = doc(db, 'settings', 'company');
-            await setDoc(companyRef, {
-                ...updatedCompanyInfo,
-                updatedAt: serverTimestamp()
-            }, { merge: true });
-            
-            set({ companyInfo: updatedCompanyInfo });
-            console.log('Social links saved to Firestore');
-        } catch (error) {
-            console.error('Error saving social links:', error);
-            const currentState = get();
-            set({ 
-                companyInfo: { 
-                    ...currentState.companyInfo, 
-                    socialLinks: links 
-                } 
-            });
-        }
+        const actions = await loadSettingsAdminActions();
+        return actions.updateSocialLinks({ set, get }, links);
     },
     addBranch: async (branch) => {
-        try {
-            // Generate a unique ID for the branch
-            const branchId = `BR-${Date.now()}${Math.floor(Math.random() * 1000)}`;
-            
-            // Add to Firestore only - the onSnapshot listener will update local state
-            if (db) {
-                await addDoc(collection(db, 'branches'), {
-                    ...branch,
-                    id: branchId,
-                    createdAt: serverTimestamp()
-                });
-            }
-        } catch (error) {
-            console.error("Error adding branch:", error);
-            throw error;
-        }
+        const actions = await loadSettingsAdminActions();
+        return actions.addBranch({ set, get }, branch);
     },
     updateBranch: async (branch) => {
-        try {
-            // Update in Firestore - use setDoc with merge to create if not exists
-            if (db) {
-                const docRef = doc(db, 'branches', branch.id);
-                const { id, ...data } = branch; 
-                
-                // Clean the branch data to remove undefined values before sending to Firestore
-                const cleanedData = JSON.parse(JSON.stringify(data));
-                
-                await setDoc(docRef, cleanedData, { merge: true });
-            }
-            
-            // Update local state
-            set((state) => ({ branches: state.branches.map(b => b.id === branch.id ? branch : b) }));
-        } catch (error) {
-            console.error("Error updating branch:", error);
-            throw error;
-        }
+        const actions = await loadSettingsAdminActions();
+        return actions.updateBranch({ set, get }, branch);
     },
     deleteBranch: async (id) => {
-        try {
-            // Delete from Firestore
-            if (db) {
-                await deleteDoc(doc(db, 'branches', id));
-            }
-            
-            // Update local state
-            set((state) => ({ branches: state.branches.filter(b => b.id !== id) }));
-        } catch (error) {
-            console.error("Error deleting branch:", error);
-            throw error;
-        }
+        const actions = await loadSettingsAdminActions();
+        return actions.deleteBranch({ set, get }, id);
     },
 
      // --- Products ---
@@ -1338,31 +1485,11 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             console.log('DB type:', typeof db);
             
             // Ensure variants have proper quantities and initialize branch stock
-            const currentBranchId = get().currentBranchId;
+            const storeState = get();
+            const writeBranchId = resolveInventoryWriteBranchId(storeState.currentBranchId, storeState.branches);
             const productWithDefaults = {
                 ...product,
-                variants: product.variants?.map(variant => {
-                    // Initialize branchStock with current branch quantity - create a copy to avoid mutating original
-                    const branchStock = {...(variant.branchStock || {})};
-                    const safeQuantity = Math.max(0, variant.quantity ?? 0);
-                                    
-                    // Generate individual item tracking data
-                    const individualItemData = buildIndividualItemData(variant, safeQuantity);
-                                    
-                    if (currentBranchId !== 'all' && !(currentBranchId in branchStock)) {
-                        branchStock[currentBranchId] = safeQuantity;
-                    }
-                    
-                    return {
-                        ...variant,
-                        quantity: safeQuantity,
-                        branchStock,
-                        // Add individual item tracking data
-                        individualItems: individualItemData.individualItems,
-                        availableItems: individualItemData.availableItems,
-                        soldItems: individualItemData.soldItems
-                    };
-                }) || []
+                variants: product.variants?.map((variant) => normalizeVariantStock(variant, writeBranchId)) || []
             };
             
             if (!db) {
@@ -1383,10 +1510,10 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 
                 // Check if the user has the required staff permissions
                 const tokenResult = await auth.currentUser.getIdTokenResult();
-                const hasStaffPermissions = tokenResult.claims.staff === true || tokenResult.claims.admin === true || tokenResult.claims.manager === true;
+                const hasStaffPermissions = hasStaffAccessClaims(tokenResult.claims as AuthClaims);
                 
                 if (!hasStaffPermissions) {
-                    throw new Error('Insufficient permissions to add products. User must have staff, manager, or admin role.');
+                    throw new Error('Insufficient permissions to add products. User must have an internal staff role.');
                 }
             } else {
                 throw new Error('User not authenticated. Please log in first.');
@@ -1429,8 +1556,19 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             // Create document reference and use write batch for atomic operation
             const docRef = doc(collection(db, 'products'));
             
+            const normalizedProductForWrite = {
+                ...cleanedProduct,
+                variants: (cleanedProduct.variants || []).map((variant: ProductVariant) => ({
+                    ...variant,
+                    productId: docRef.id
+                })),
+                live: shouldForceProductOffline(cleanedProduct.variants || [])
+                    ? false
+                    : Boolean(cleanedProduct.live)
+            };
+
             const batch = writeBatch(db);
-            batch.set(docRef, cleanedProduct);
+            batch.set(docRef, normalizedProductForWrite);
             
             // Create initial inventory logs for new product variants
             const currentStoreState = get();
@@ -1438,12 +1576,12 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             const storeBranches = currentStoreState.branches;
             
             if (storeCurrentUser) {
-                for (const variant of cleanedProduct.variants) {
+                for (const variant of normalizedProductForWrite.variants) {
                     const initialLog = {
                         id: `log_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
                         productId: docRef.id,
                         variantId: variant.id || '',
-                        productName: cleanedProduct.name,
+                        productName: normalizedProductForWrite.name,
                         variantName: variant.name,
                         branchId: currentStoreState.currentBranchId,
                         branchName: storeBranches.find(b => b.id === currentStoreState.currentBranchId)?.name || 'Main',
@@ -1472,6 +1610,11 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                     // Product doesn't exist, add it
                     newProducts = [...state.products, {
                         ...productWithDefaults,  // Use corrected product data
+                        variants: productWithDefaults.variants?.map((variant) => ({
+                            ...variant,
+                            productId: docRef.id
+                        })) || [],
+                        live: normalizedProductForWrite.live,
                         id: docRef.id,
                         createdAt: new Date(),
                         updatedAt: new Date(),
@@ -1480,7 +1623,17 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 } else {
                     // Product already exists, update it instead of duplicating
                     newProducts = state.products.map(p => 
-                        p.id === docRef.id ? { ...p, ...productWithDefaults, id: docRef.id, isNewlyAdded: true } : p
+                        p.id === docRef.id ? {
+                            ...p,
+                            ...productWithDefaults,
+                            variants: productWithDefaults.variants?.map((variant) => ({
+                                ...variant,
+                                productId: docRef.id
+                            })) || [],
+                            live: normalizedProductForWrite.live,
+                            id: docRef.id,
+                            isNewlyAdded: true
+                        } : p
                     );
                 }
                 
@@ -1506,32 +1659,19 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 const docRef = doc(db, 'products', product.id);
                 
                 // Ensure variants have proper branch-specific stock values
-                const currentBranchId = get().currentBranchId;
+                const storeState = get();
+                const writeBranchId = resolveInventoryWriteBranchId(storeState.currentBranchId, storeState.branches);
                 const productWithDefaults = {
                     ...product,
-                    variants: product.variants?.map(variant => {
-                        // Initialize branchStock with current branch quantity - create a copy to avoid mutating original
-                        const branchStock = {...(variant.branchStock || {})};
-                        const safeQuantity = Math.max(0, variant.quantity ?? 0);
-                                        
-                        // Generate individual item tracking data
-                        const individualItemData = buildIndividualItemData(variant, safeQuantity);
-                                        
-                        if (currentBranchId !== 'all' && !(currentBranchId in branchStock)) {
-                            branchStock[currentBranchId] = safeQuantity;
-                        }
-                        
-                        return {
-                            ...variant,
-                            quantity: safeQuantity,
-                            branchStock,
-                            // Add individual item tracking data
-                            individualItems: individualItemData.individualItems,
-                            availableItems: individualItemData.availableItems,
-                            soldItems: individualItemData.soldItems
-                        };
-                    }) || []
+                    variants: product.variants?.map((variant) => ({
+                        ...normalizeVariantStock(variant, writeBranchId),
+                        productId: product.id
+                    })) || []
                 };
+
+                if (shouldForceProductOffline(productWithDefaults.variants || [])) {
+                    productWithDefaults.live = false;
+                }
                 
                 const { id, ...data } = productWithDefaults;
                 
@@ -1735,7 +1875,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             return value;
         };
 
-        const currentBranchId = get().currentBranchId;
+        const storeState = get();
+        const writeBranchId = resolveInventoryWriteBranchId(storeState.currentBranchId, storeState.branches);
 
         const normalizedProducts = (newProducts || []).map((p) => {
             const productId = p?.id || makeId('P');
@@ -1749,37 +1890,35 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 quantity: 0
             }]).map((v) => {
                 const variantId = v?.id || makeId('V');
-                const quantity = Math.max(0, Number.isFinite(Number(v?.quantity)) ? Number(v.quantity) : 0);
-                const branchStock = { ...(v?.branchStock || {}) };
-                if (currentBranchId && currentBranchId !== 'all' && !(currentBranchId in branchStock)) {
-                    branchStock[currentBranchId] = quantity;
-                }
-
-                return {
+                return normalizeVariantStock({
                     ...v,
                     id: variantId,
                     productId,
-                    quantity,
                     costPrice: Number.isFinite(Number(v?.costPrice)) ? Number(v.costPrice) : 0,
                     salePrice: Number.isFinite(Number(v?.salePrice)) ? Number(v.salePrice) : 0,
                     wholesalePrice: Number.isFinite(Number(v?.wholesalePrice)) ? Number(v.wholesalePrice) : 0,
-                    ecommercePrice: v?.ecommercePrice !== undefined && Number.isFinite(Number(v.ecommercePrice)) ? Number(v.ecommercePrice) : undefined,
-                    branchStock: Object.keys(branchStock).length ? branchStock : undefined
-                };
+                    ecommercePrice: v?.ecommercePrice !== undefined && Number.isFinite(Number(v.ecommercePrice)) ? Number(v.ecommercePrice) : undefined
+                }, writeBranchId);
             });
 
-            return {
+            const normalizedProduct = {
                 ...p,
                 id: productId,
                 variants,
+                salesType: getDefaultProductSalesType(variants, p?.salesType),
                 images: Array.isArray(p?.images) ? p.images : [],
                 createdAt: p?.createdAt ?? new Date(),
                 updatedAt: new Date(),
-                branchId: currentBranchId
+                branchId: writeBranchId
             };
+
+            ensureProductSku(normalizedProduct);
+            return normalizedProduct;
         });
 
         await ensureCustomerIdsExist(normalizedProducts.map(p => p.customerId));
+
+        const previousProducts = get().products;
 
         // Optimistically update local state, but prevent duplicates
         set((state) => {
@@ -1789,24 +1928,45 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 if (existingIndex === -1) {
                     next.push(product);
                 } else {
-                    next[existingIndex] = { ...next[existingIndex], ...product };
+                    const existingProduct = next[existingIndex];
+                    next[existingIndex] = {
+                        ...existingProduct,
+                        ...product,
+                        // Bulk spreadsheet updates should not wipe Cloudinary images when the images column is blank.
+                        images: product.images.length > 0 ? product.images : existingProduct.images
+                    };
                 }
             });
             return { products: next };
         });
 
         // Save to Firestore (use product.id as the document id)
-        if (db) {
-            const chunkSize = 450;
-            for (let i = 0; i < normalizedProducts.length; i += chunkSize) {
-                const batch = writeBatch(db);
-                normalizedProducts.slice(i, i + chunkSize).forEach((p) => {
-                    const cleaned = stripUndefined(p);
-                    const ref = doc(db, 'products', p.id);
-                    batch.set(ref, cleaned, { merge: true });
-                });
-                await batch.commit();
+        try {
+            if (db) {
+                const chunkSize = 450;
+                for (let i = 0; i < normalizedProducts.length; i += chunkSize) {
+                    const batch = writeBatch(db);
+                    normalizedProducts.slice(i, i + chunkSize).forEach((p) => {
+                        const existingProduct = previousProducts.find((existing) => existing.id === p.id);
+                        const cleaned = stripUndefined({
+                            ...p,
+                            images: p.images.length > 0 ? p.images : existingProduct?.images || p.images
+                        });
+                        const ref = doc(db, 'products', p.id);
+                        batch.set(ref, cleaned, { merge: true });
+                    });
+                    await batch.commit();
+                }
             }
+        } catch (error: any) {
+            // Keep local state aligned with Firestore when the write fails.
+            set({ products: previousProducts });
+
+            if (error?.code === 'permission-denied') {
+                throw new Error('Import failed: your account does not have permission to create products in Firestore. Please ask an admin to verify your role/claims and the users record for this account.');
+            }
+
+            throw error;
         }
     },
     addProductCategory: (category) => set((state) => ({ productCategories: [...state.productCategories, category] })),
@@ -1836,18 +1996,75 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     },
     
     // --- History Logs ---
-    addHistoryLog: (log) => {
-        const newLog = { ...log, id: `HL-${Date.now()}${Math.floor(Math.random() * 1000)}`, date: new Date() };
-        set(state => ({ historyLogs: [newLog, ...state.historyLogs] }));
+    addHistoryLog: async (log) => {
+        const state = get();
+        const now = new Date();
+        const currentUser = state.currentUser;
+        const normalizedRoleMap: Record<string, 'Staff' | 'Business Owner' | 'Admin' | 'Super Admin'> = {
+            staff: 'Staff',
+            'business-owner': 'Business Owner',
+            admin: 'Admin',
+            'super-admin': 'Super Admin'
+        };
+
+        const optimisticLog: HistoryLog = {
+            id: `HL-${Date.now()}${Math.floor(Math.random() * 1000)}`,
+            branchId: log.branchId || state.currentBranchId,
+            source: log.source || 'Manual',
+            performedBy: log.performedBy || (currentUser ? {
+                userId: currentUser.id,
+                role: normalizedRoleMap[currentUser.role] || 'Staff'
+            } : undefined),
+            ...log,
+            timestamp: now,
+            date: now
+        };
+
+        set((storeState) => ({ historyLogs: [optimisticLog, ...storeState.historyLogs] }));
+
+        if (!db) {
+            return;
+        }
+
+        try {
+            const payload = JSON.parse(JSON.stringify({
+                ...optimisticLog,
+                id: undefined,
+                timestamp: Timestamp.fromDate(now),
+                date: Timestamp.fromDate(now)
+            }));
+
+            await addDoc(collection(db, 'history'), payload);
+        } catch (error) {
+            console.error('Error persisting history log:', error);
+            set((storeState) => ({
+                historyLogs: storeState.historyLogs.filter((entry) => entry.id !== optimisticLog.id)
+            }));
+            throw error;
+        }
     },
 
     // --- POS Cart ---
     addToCart: (variant: ProductVariant, productName: string) => set((state) => {
-        const existing = state.cart.find(i => i.id === variant.id);
+        const cartItemId = variant.id;
+        const existing = state.cart.find(i => i.id === cartItemId);
         if (existing) {
-            return { cart: state.cart.map(i => i.id === variant.id ? { ...i, cartQuantity: i.cartQuantity + 1 } : i) };
+            if (existing.selectedItemIds && existing.selectedItemIds.length > 0) {
+                return state;
+            }
+            return { cart: state.cart.map(i => i.id === cartItemId ? { ...i, cartQuantity: i.cartQuantity + 1 } : i) };
         }
-        return { cart: [...state.cart, { ...variant, cartQuantity: 1, productName } as CartItem] };
+        return {
+            cart: [
+                ...state.cart,
+                {
+                    ...variant,
+                    variantId: (variant as CartItem).variantId || variant.id,
+                    cartQuantity: 1,
+                    productName
+                } as CartItem
+            ]
+        };
     }),
     removeFromCart: (itemId) => set((state) => ({ cart: state.cart.filter(i => i.id !== itemId) })),
     updateCartQuantity: (itemId, quantity) => set((state) => quantity <= 0 ? { cart: state.cart.filter(i => i.id !== itemId) } : { cart: state.cart.map(i => i.id === itemId ? { ...i, cartQuantity: quantity } : i) }),
@@ -1856,7 +2073,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     setPosCustomer: (customerId) => set({ currentCustomerId: customerId }),
 
     // --- Sales Processing ---
-    processSale: (cart, type, discount, paymentMethod, notes, customerId, staffId, channel, fulfillmentStatus, splitPayments, tip) => {
+    processSale: (cart, type, discount, paymentMethod, notes, customerId, staffId, channel, fulfillmentStatus, splitPayments, tip, originalSaleId) => {
         console.log('💰 processSale called with:', { 
             cartLength: cart.length, 
             type, 
@@ -1868,9 +2085,15 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             fulfillmentStatus
         });
         
-        const subtotal = Math.round(cart.reduce((sum, item) => sum + item.salePrice * item.cartQuantity, 0) * 100) / 100;
-        const total = discount.type === 'percentage' ? Math.round(subtotal * (1 - discount.value / 100) * 100) / 100 : Math.round((subtotal - discount.value) * 100) / 100;
+        const signMultiplier = type === 'Return' ? -1 : 1;
+        const rawSubtotal = Math.round(cart.reduce((sum, item) => sum + item.salePrice * item.cartQuantity, 0) * 100) / 100;
+        const rawTotal = discount.type === 'percentage'
+            ? Math.round(rawSubtotal * (1 - discount.value / 100) * 100) / 100
+            : Math.round((rawSubtotal - discount.value) * 100) / 100;
+        const subtotal = rawSubtotal * signMultiplier;
+        const total = rawTotal * signMultiplier;
         const tax = 0;
+        const totalCost = Math.round(cart.reduce((sum, item) => sum + (item.costPrice || 0) * item.cartQuantity, 0) * 100) / 100 * signMultiplier;
         
         // Generate sale ID before async operation to avoid "pending" issue
         const saleId = generateSaleId();
@@ -1880,6 +2103,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             id: saleId,
             date: new Date(),
             type,
+            originalSaleId: originalSaleId || null,
             items: cart,
             totalAmount: total,
             subtotal,
@@ -1890,14 +2114,15 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             tip,
             customerId: customerId || null,  // Ensure customerId is null when undefined
             customerName: customerId ? get().customers.find(c => c.id === customerId)?.name : null,
+            customerEmail: customerId ? get().customers.find(c => c.id === customerId)?.email || null : null,
             staffId: staffId || '',
             staffName: get().users.find(u => u.id === staffId)?.name || 'Staff',
             branchId: get().currentBranchId,
             notes,
             channel: channel || 'POS',
             fulfillmentStatus: fulfillmentStatus || 'Delivered',
-            totalCost: Math.round(cart.reduce((sum, item) => sum + (item.costPrice || 0) * item.cartQuantity, 0) * 100) / 100,
-            profit: Math.round((total - cart.reduce((sum, item) => sum + (item.costPrice || 0) * item.cartQuantity, 0)) * 100) / 100,
+            totalCost,
+            profit: Math.round((total - totalCost) * 100) / 100,
             // For credit sales, track debt amounts (use null instead of undefined for Firestore compatibility)
             debtAmount: type === 'Credit' ? total : null,
             debtPaidAmount: type === 'Credit' ? 0 : null
@@ -1909,131 +2134,206 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 try {
                     console.log('💾 Attempting to save sale to Firestore...');
                     const batch = writeBatch(db);
+                    const currentBranchId = get().currentBranchId;
+                    const allowNegativeStock = get().appSettings.inventory.enableNegativeStock;
+                    const existingCustomer = customerId ? get().customers.find(customer => customer.id === customerId) : undefined;
                 
-                // 1. Create Sale Record with pre-generated ID
-                const saleRef = doc(db, 'sales', saleId);
-                
-                // Clean the sale object to remove undefined values before sending to Firestore
-                const cleanedSaleObj = JSON.parse(JSON.stringify({
-                    ...newSaleObj,
-                    date: Timestamp.fromDate(newSaleObj.date),
-                    items: cart, // Note: Nested objects work in Firestore
-                    splitPayments: splitPayments || [],
-                    tip: tip || null
-                }));
-                
-                console.log('🧹 Cleaned sale object for Firestore:', cleanedSaleObj);
-                
-                batch.set(saleRef, cleanedSaleObj);
+                    // 1. Create Sale Record with pre-generated ID
+                    const saleRef = doc(db, 'sales', saleId);
 
-                // 2. Update Product Stock and Individual Items
-                // We'll update individual items after the batch commit
-                cart.forEach(item => {
-                    // Create inventory log
-                    const logRef = doc(collection(db, 'inventoryLogs'));
-                    const logType = type === 'Return' ? 'Return' : 'Sale';
-                    const quantityChange = type === 'Return' ? item.cartQuantity : -item.cartQuantity;
-                    
-                    // Calculate cost impact for financial tracking
-                    const costImpact = (item.costPrice || 0) * item.cartQuantity;
-                    
-                    batch.set(logRef, {
-                        productId: item.productId,
-                        variantId: item.id,
-                        branchId: get().currentBranchId,
-                        type: logType,
-                        quantityChange: quantityChange,
-                        costImpact: type === 'Return' ? -costImpact : costImpact, // Negative for sales, positive for returns
-                        notes: `${type} ${saleRef.id}`,
-                        date: Timestamp.now()
+                    const movementType = type === 'Return' ? 'return' : 'sale';
+                    const aggregatedCartItems = new Map<string, {
+                        productId: string;
+                        variantId: string;
+                        quantity: number;
+                        selectedItemIds?: string[];
+                    }>();
+                    const soldItemIdsByMapKey = new Map<string, string[]>();
+
+                    cart.forEach((item) => {
+                        const actualVariantId = item.variantId || item.id;
+                        const selectedItemIds = item.selectedItemIds || [];
+                        const mapKey = `${item.productId}::${actualVariantId}::${selectedItemIds.join(',')}`;
+                        const existingItem = aggregatedCartItems.get(mapKey);
+                        if (existingItem) {
+                            existingItem.quantity += item.cartQuantity;
+                        } else {
+                            aggregatedCartItems.set(mapKey, {
+                                productId: item.productId,
+                                variantId: actualVariantId,
+                                quantity: item.cartQuantity,
+                                selectedItemIds: selectedItemIds.length > 0 ? selectedItemIds : undefined
+                            });
+                        }
                     });
-                });
-                
-                // After batch commit, update individual item tracking
-                batch.commit().then(async () => {
-                    // Now update individual items for each item in the cart
-                    for (const item of cart) {
-                        try {
-                            // Get the current product to access individual item tracking
-                            const productRef = doc(db, 'products', item.productId);
-                            const productSnap = await getDoc(productRef);
-                            
-                            if (productSnap.exists()) {
-                                const productData = productSnap.data();
-                                const variants = [...productData.variants]; // Create a copy
-                                const variantIndex = variants.findIndex((v: any) => v.id === item.id);
-                                
-                                if (variantIndex !== -1) {
-                                    // Get the current variant
-                                    const currentVariant = variants[variantIndex];
-                                    
-                                    // Update individual items based on sale or return
-                                    let updatedVariant;
-                                    if (type === 'Return') {
-                                        // For returns, restock items
-                                        updatedVariant = restockIndividualItems(currentVariant, item.cartQuantity);
-                                    } else {
-                                        // For sales, sell items
-                                        updatedVariant = sellIndividualItems(currentVariant, item.cartQuantity, saleRef.id);
-                                    }
-                                    
-                                    // Update the variant in the product data
-                                    variants[variantIndex] = updatedVariant;
-                                    
-                                    // Update the product in Firestore
-                                    await updateDoc(productRef, {
-                                        variants: variants
-                                    });
-                                    
-                                    // Update local state
-                                    set((state) => ({
-                                        products: state.products.map(p => 
-                                            p.id === item.productId 
-                                                ? { ...p, variants: variants }
-                                                : p
-                                        )
-                                    }));
-                                }
+
+                    const updatedProducts = new Map<string, Product>();
+                    const resolvedProductIdsByVariantId = new Map<string, string>();
+
+                    for (const aggregatedItem of aggregatedCartItems.values()) {
+                        const mapKey = `${aggregatedItem.productId}::${aggregatedItem.variantId}::${(aggregatedItem.selectedItemIds || []).join(',')}`;
+                        const resolvedProduct = await resolveProductForInventoryMutation(
+                            get().products,
+                            aggregatedItem.productId,
+                            aggregatedItem.variantId,
+                            currentBranchId
+                        );
+
+                        if (!resolvedProduct) {
+                            throw new Error(`Product ${aggregatedItem.productId} not found while processing sale ${saleId}`);
+                        }
+
+                        const resolvedProductId = resolvedProduct.id;
+                        resolvedProductIdsByVariantId.set(aggregatedItem.variantId, resolvedProductId);
+
+                        let workingProduct = updatedProducts.get(resolvedProductId) || resolvedProduct;
+
+                        const variants = [...(workingProduct.variants || [])];
+                        const variantIndex = variants.findIndex((variant) => variant.id === aggregatedItem.variantId);
+                        if (variantIndex === -1) {
+                            throw new Error(`Variant ${aggregatedItem.variantId} not found for product ${resolvedProductId}`);
+                        }
+
+                        const movementResult = applyInventoryMovementToVariant(
+                            {
+                                ...variants[variantIndex],
+                                productId: resolvedProductId
+                            },
+                            currentBranchId,
+                            aggregatedItem.quantity,
+                            movementType,
+                            saleRef.id,
+                            allowNegativeStock,
+                            aggregatedItem.selectedItemIds
+                        );
+                        variants[variantIndex] = movementResult.variant;
+                        if (movementResult.soldItemIds && movementResult.soldItemIds.length > 0) {
+                            soldItemIdsByMapKey.set(mapKey, [...movementResult.soldItemIds]);
+                        }
+
+                        const nextProduct = {
+                            ...workingProduct,
+                            variants,
+                            live: shouldForceProductOffline(variants) ? false : workingProduct.live
+                        };
+
+                        updatedProducts.set(resolvedProductId, nextProduct);
+                        batch.update(doc(db, 'products', resolvedProductId), { variants });
+                    }
+
+                    const normalizedCart = cart.map((item) => {
+                        const actualVariantId = item.variantId || item.id;
+                        const mapKey = `${item.productId}::${actualVariantId}::${(item.selectedItemIds || []).join(',')}`;
+                        const soldItemIds = soldItemIdsByMapKey.get(mapKey);
+                        const quantity = item.cartQuantity || 0;
+                        const resolvedSoldItems = soldItemIds && soldItemIds.length > 0
+                            ? soldItemIds.splice(0, Math.max(1, quantity))
+                            : item.selectedItemIds;
+                        return ({
+                            ...item,
+                            id: item.variantId || item.id,
+                            productId: resolvedProductIdsByVariantId.get(item.variantId || item.id) || item.productId,
+                            selectedItemIds: resolvedSoldItems
+                        });
+                    });
+
+                    // Clean the sale object to remove undefined values before sending to Firestore
+                    const cleanedSaleObj = JSON.parse(JSON.stringify({
+                        ...newSaleObj,
+                        date: Timestamp.fromDate(newSaleObj.date),
+                        items: normalizedCart,
+                        splitPayments: splitPayments || [],
+                        tip: tip || null
+                    }));
+
+                    console.log('🧹 Cleaned sale object for Firestore:', cleanedSaleObj);
+
+                    batch.set(saleRef, cleanedSaleObj);
+
+                    // 2. Create inventory logs for audit history
+                    normalizedCart.forEach(item => {
+                        const logRef = doc(collection(db, 'inventoryLogs'));
+                        const logType = type === 'Return' ? 'Return' : 'Sale';
+                        const quantityChange = type === 'Return' ? item.cartQuantity : -item.cartQuantity;
+                        const costImpact = (item.costPrice || 0) * item.cartQuantity;
+                        
+                        batch.set(logRef, {
+                            productId: item.productId,
+                            variantId: item.variantId || item.id,
+                            branchId: currentBranchId,
+                            type: logType,
+                            quantityChange,
+                            costImpact: type === 'Return' ? costImpact : -costImpact,
+                            notes: `${type} ${saleRef.id}`,
+                            date: Timestamp.now()
+                        });
+                    });
+
+                    if (customerId && existingCustomer) {
+                        const customerUpdatePayload: Record<string, any> = {};
+
+                        if (type === 'Credit') {
+                            customerUpdatePayload.creditBalance = (existingCustomer.creditBalance || 0) + Math.abs(total);
+                        }
+
+                        if (type !== 'Debt Payment' && type !== 'Internal Use' && type !== 'Damage') {
+                            customerUpdatePayload.totalPurchases = Math.max(0, (existingCustomer.totalPurchases || 0) + total);
+                            if (total > 0) {
+                                customerUpdatePayload.lastPurchaseDate = Timestamp.fromDate(new Date());
                             }
-                        } catch (error) {
-                            console.error('Error updating individual items for sale:', error);
+                        }
+
+                        if (Object.keys(customerUpdatePayload).length > 0) {
+                            batch.update(doc(db, 'customers', customerId), customerUpdatePayload);
                         }
                     }
-                }).catch(error => {
-                    console.error('Error committing batch for individual item tracking:', error);
-                });
 
-                if (type === 'Credit' && customerId) {
-                    const customerRef = doc(db, 'customers', customerId);
-                    // Would use increment here in real implementation
-                    // batch.update(customerRef, { creditBalance: increment(total) });
+                    await batch.commit();
+                    console.log('✅ Sale saved successfully to Firestore with ID:', saleRef.id);
+                    
+                    set((state) => ({
+                        products: state.products.map(product => updatedProducts.get(product.id) || product),
+                        customers: customerId
+                            ? state.customers.map(customer => {
+                                if (customer.id !== customerId) {
+                                    return customer;
+                                }
+
+                                const nextCustomer = {
+                                    ...customer,
+                                    totalPurchases: type !== 'Debt Payment' && type !== 'Internal Use' && type !== 'Damage'
+                                        ? Math.max(0, (customer.totalPurchases || 0) + total)
+                                        : customer.totalPurchases
+                                };
+
+                                if (type === 'Credit') {
+                                    nextCustomer.creditBalance = (customer.creditBalance || 0) + Math.abs(total);
+                                }
+
+                                if (total > 0 && type !== 'Debt Payment' && type !== 'Internal Use' && type !== 'Damage') {
+                                    nextCustomer.lastPurchaseDate = new Date();
+                                }
+
+                                return nextCustomer;
+                            })
+                            : state.customers
+                    }));
+
+                    const newSaleWithId = { ...newSaleObj, id: saleRef.id };
+                    get().setSales([
+                        ...get().sales.filter(existingSale => existingSale.id !== saleRef.id),
+                        newSaleWithId
+                    ]);
+                } catch (error) {
+                    console.error('❌ Error saving sale to Firestore:', error);
+                    logErrorToFirebase(error, { 
+                        function: 'processSale',
+                        cartLength: cart.length,
+                        customerId,
+                        branchId: get().currentBranchId
+                    });
                 }
-
-                // Commit the initial batch (sale record and inventory logs)
-                // Note: batch is already committed via .then() above at line ~1851
-                // This is intentionally left as a marker - do NOT commit again
-                console.log('✅ Sale saved successfully to Firestore with ID:', saleRef.id);
-                
-                // Update local state optimistically
-                const newSaleWithId = { ...newSaleObj, id: saleRef.id };
-                get().setSales([...get().sales, newSaleWithId]);
-                
-                // Force refresh to ensure listeners pick up the change
-                setTimeout(() => {
-                    console.log('🔄 Triggering manual sales refresh after save');
-                    const currentSales = get().sales;
-                    get().setSales([...currentSales]);
-                }, 100);
-            } catch (error) {
-                console.error('❌ Error saving sale to Firestore:', error);
-                logErrorToFirebase(error, { 
-                    function: 'processSale',
-                    cartLength: cart.length,
-                    customerId,
-                    branchId: get().currentBranchId
-                });
             }
-        }
         })();
 
         return { ...newSaleObj, id: saleId };
@@ -2055,6 +2355,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
         const newCustomer: Customer = {
             ...customer,
             id: `CUST-${Date.now()}${Math.floor(Math.random() * 1000)}`,
+            status: 'approved',
             creditBalance: 0,
             notes: [],
             loyaltyPoints: 0,
@@ -2079,10 +2380,13 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             
             // Check if the user has the required staff permissions
             const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasStaffPermissions = tokenResult.claims.staff === true || tokenResult.claims.admin === true || tokenResult.claims.manager === true;
+            const hasStaffPermissions = canAddCustomerClaims(
+                tokenResult.claims as AuthClaims,
+                get().currentUser?.role
+            );
             
             if (!hasStaffPermissions) {
-                throw new Error('Insufficient permissions to add customers. User must have staff, manager, or admin role.');
+                throw new Error('Insufficient permissions to add customers. User must be a business owner, admin, or super admin.');
             }
         } else {
             throw new Error('User not authenticated. Please log in first.');
@@ -2094,6 +2398,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 const docRef = await addDoc(collection(db, 'customers'), {
                     ...customer,
                     id: newCustomer.id,
+                    status: 'approved',
                     branchId: get().currentBranchId,
                     creditBalance: 0,
                     notes: [],
@@ -2109,6 +2414,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                         c.id === newCustomer.id ? { ...c, id: docRef.id } : c
                     )
                 }));
+
+                return { ...newCustomer, id: docRef.id };
             }
         } catch (e) {
             console.error("Error adding customer:", e);
@@ -2118,6 +2425,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             }));
             throw e;
         }
+
+        return newCustomer;
     },
     updateCustomer: async (customer) => {
         // Optimistically update local state
@@ -2144,83 +2453,167 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
         }
     },
     deleteCustomer: async (id) => {
-        // Store for potential rollback
-        const customerToDelete = get().customers.find(c => c.id === id);
-
-        // Optimistically update local state
-        set((state) => ({
-            customers: state.customers.filter(c => c.id !== id)
-        }));
-
-        // Delete from Firestore
         try {
             if (db) {
                 await deleteDoc(doc(db, 'customers', id));
             }
+
+            set((state) => ({
+                customers: state.customers.filter(c => c.id !== id)
+            }));
         } catch (e) {
             console.error("Error deleting customer:", e);
-            // Restore local state on error
-            if (customerToDelete) {
-                set((state) => ({ customers: [...state.customers, customerToDelete] }));
-            }
             throw e;
         }
     },
     addCustomerNote: async (customerId, text) => {
-        // Complex object update, simplified here. Real app would sub-collection or arrayUnion
+        if (!customerId || !text?.trim()) {
+            return;
+        }
+
+        const note = {
+            id: `NOTE-${Date.now()}`,
+            text: text.trim(),
+            date: new Date(),
+            staffName: get().currentUser?.name || 'Staff'
+        };
+
+        set((state) => ({
+            customers: state.customers.map(customer =>
+                customer.id === customerId
+                    ? { ...customer, notes: [...(customer.notes || []), note] }
+                    : customer
+            )
+        }));
+
+        try {
+            if (db) {
+                await updateDoc(doc(db, 'customers', customerId), {
+                    notes: arrayUnion(JSON.parse(JSON.stringify(note))),
+                    updatedAt: serverTimestamp()
+                });
+            }
+        } catch (e) {
+            console.error("Error adding customer note:", e);
+            throw e;
+        }
     },
     processDebtPayment: (customerId, amount, notes) => {
-        // This would be implemented in a real backend
+        const customer = get().customers.find(c => c.id === customerId);
+        if (!customer || amount <= 0) {
+            return;
+        }
+
+        const paymentDate = new Date();
+        const normalizedAmount = Math.min(amount, customer.creditBalance || 0);
+        const saleId = generateSaleId();
+
+        const debtPaymentSale: SaleTransaction = {
+            id: saleId,
+            date: paymentDate,
+            type: 'Debt Payment',
+            items: [],
+            totalAmount: normalizedAmount,
+            subtotal: normalizedAmount,
+            tax: 0,
+            discount: { type: 'fixed', value: 0 },
+            paymentMethod: 'Debt Payment',
+            customerId,
+            customerName: customer.name,
+            staffId: get().currentUser?.id || '',
+            staffName: get().currentUser?.name || 'Staff',
+            branchId: get().currentBranchId,
+            notes,
+            channel: 'POS',
+            fulfillmentStatus: 'Delivered',
+            totalCost: 0,
+            profit: normalizedAmount,
+            debtAmount: 0,
+            debtPaidAmount: normalizedAmount
+        };
+
+        set((state) => ({
+            customers: state.customers.map(existingCustomer =>
+                existingCustomer.id === customerId
+                    ? { ...existingCustomer, creditBalance: Math.max(0, (existingCustomer.creditBalance || 0) - normalizedAmount) }
+                    : existingCustomer
+            ),
+            sales: [...state.sales.filter(existingSale => existingSale.id !== saleId), debtPaymentSale]
+        }));
+
+        (async () => {
+            if (!db) {
+                return;
+            }
+
+            try {
+                const batch = writeBatch(db);
+                batch.set(doc(db, 'sales', saleId), JSON.parse(JSON.stringify({
+                    ...debtPaymentSale,
+                    date: Timestamp.fromDate(paymentDate)
+                })));
+
+                batch.update(doc(db, 'customers', customerId), {
+                    creditBalance: Math.max(0, (customer.creditBalance || 0) - normalizedAmount)
+                });
+
+                await batch.commit();
+            } catch (error) {
+                console.error('❌ Error saving debt payment:', error);
+                logErrorToFirebase(error, {
+                    function: 'processDebtPayment',
+                    customerId,
+                    amount: normalizedAmount,
+                    branchId: get().currentBranchId
+                });
+            }
+        })();
     },
 
     // --- Expenses & Tasks ---
     addExpense: async (expense) => {
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding expense');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding expense:', refreshError);
-            }
-            
-            // Check if the user has the required manager permissions (according to rules, only managers can create expenses)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasManagerPermissions = tokenResult.claims.admin === true || tokenResult.claims.manager === true;
-            
-            if (!hasManagerPermissions) {
-                throw new Error('Insufficient permissions to add expenses. User must have manager or admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        if (db) {
-            
-            // Clean the expense data to remove undefined values before sending to Firestore
-            const cleanedExpense = JSON.parse(JSON.stringify({
-                ...expense,
-                branchId: get().currentBranchId,
-                date: Timestamp.fromDate(expense.date || new Date())
-            }));
-            
-            await addDoc(collection(db, 'expenses'), cleanedExpense);
-        }
+        const actions = await loadFinancialAdminActions();
+        return actions.addExpense({ set, get, hasBusinessPrivilegesClaims }, expense);
     },
     updateExpense: async (id, updates) => {
-        if (db) {
-            const ref = doc(db, 'expenses', id);
-            
-            // Clean the updates data to remove undefined values before sending to Firestore
-            const cleanedUpdates = JSON.parse(JSON.stringify(updates));
-            
-            await updateDoc(ref, cleanedUpdates);
-        }
+        const actions = await loadFinancialAdminActions();
+        return actions.updateExpense({ set, get, hasBusinessPrivilegesClaims }, id, updates);
     },
     deleteExpense: async (id) => {
-        if (db) {
-            await deleteDoc(doc(db, 'expenses', id));
-        }
+        const actions = await loadFinancialAdminActions();
+        return actions.deleteExpense({ set, get, hasBusinessPrivilegesClaims }, id);
+    },
+    addFixedAsset: async (asset) => {
+        const actions = await loadFinancialAdminActions();
+        return actions.addFixedAsset({ set, get, hasBusinessPrivilegesClaims }, asset);
+    },
+    updateFixedAsset: async (id, updates) => {
+        const actions = await loadFinancialAdminActions();
+        return actions.updateFixedAsset({ set, get, hasBusinessPrivilegesClaims }, id, updates);
+    },
+    deleteFixedAsset: async (id) => {
+        const actions = await loadFinancialAdminActions();
+        return actions.deleteFixedAsset({ set, get, hasBusinessPrivilegesClaims }, id);
+    },
+    upsertDepreciationEntry: async (entry) => {
+        const actions = await loadFinancialAdminActions();
+        return actions.upsertDepreciationEntry({ set, get, hasBusinessPrivilegesClaims }, entry);
+    },
+    deleteDepreciationEntry: async (id) => {
+        const actions = await loadFinancialAdminActions();
+        return actions.deleteDepreciationEntry({ set, get, hasBusinessPrivilegesClaims }, id);
+    },
+    addFinancialSnapshot: async (snapshot) => {
+        const actions = await loadFinancialAdminActions();
+        return actions.addFinancialSnapshot({ set, get, hasBusinessPrivilegesClaims }, snapshot);
+    },
+    updateFinancialSnapshot: async (id, updates) => {
+        const actions = await loadFinancialAdminActions();
+        return actions.updateFinancialSnapshot({ set, get, hasBusinessPrivilegesClaims }, id, updates);
+    },
+    deleteFinancialSnapshot: async (id) => {
+        const actions = await loadFinancialAdminActions();
+        return actions.deleteFinancialSnapshot({ set, get, hasBusinessPrivilegesClaims }, id);
     },
     submitExpenseForApproval: (id, userId) => set((state) => ({
         expenses: state.expenses.map(expense => 
@@ -2265,10 +2658,10 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             
             // Check if the user has the required staff permissions
             const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasStaffPermissions = tokenResult.claims.staff === true || tokenResult.claims.admin === true || tokenResult.claims.manager === true;
+            const hasStaffPermissions = hasStaffAccessClaims(tokenResult.claims as AuthClaims);
             
             if (!hasStaffPermissions) {
-                throw new Error('Insufficient permissions to add tasks. User must have staff, manager, or admin role.');
+                throw new Error('Insufficient permissions to add tasks. User must have an internal staff role.');
             }
         } else {
             throw new Error('User not authenticated. Please log in first.');
@@ -2295,38 +2688,42 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
         }
     },
     deleteTask: async (taskId) => {
-        // Optimistically update local state
-        set((state) => ({
-            tasks: state.tasks.filter(task => task.id !== taskId)
-        }));
-
-        // Delete from Firestore
-        if (db) {
-            try {
+        try {
+            if (db) {
                 await deleteDoc(doc(db, 'tasks', taskId));
-            } catch (error) {
-                console.error("Error deleting task:", error);
-                // Restore local state on error
-                const taskToRestore = get().tasks.find(t => t.id === taskId);
-                if (taskToRestore) {
-                    set((state) => ({ tasks: [...state.tasks, taskToRestore] }));
-                }
-                throw error;
             }
+
+            set((state) => ({
+                tasks: state.tasks.filter(task => task.id !== taskId)
+            }));
+        } catch (error) {
+            console.error("Error deleting task:", error);
+            throw error;
         }
     },
 
-    // --- Users ---
     addUser: async (user) => {
         // Ensure all required fields are present with defaults
         const userWithDefaults = {
             name: '',
             username: '',
             role: 'staff', // Default role
+            branchScopeType: 'branch' as const,
+            branchIds: ['MAIN'],
             branchId: 'MAIN', // Default branch
             email: '', // Add email field which might be used for matching
             ...user
         };
+        const normalizedUsername = sanitizeUserUsername(userWithDefaults.username);
+        const normalizedEmail = buildUserEmail(userWithDefaults.email, normalizedUsername);
+
+        if (!normalizedUsername) {
+            throw new Error('Username is required.');
+        }
+
+        if (!normalizedEmail || !EMAIL_REGEX.test(normalizedEmail)) {
+            throw new Error('Please enter a valid email address. If email is blank, use a username without spaces or invalid characters.');
+        }
             
         // Ensure the user token is refreshed to include latest claims before calling the function
         try {
@@ -2345,24 +2742,18 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 const decodedToken = await auth.currentUser.getIdTokenResult();
                 console.log('Current user claims after refresh:', decodedToken.claims);
                 
-                // Check if user has admin privileges (multiple checks for reliability)
-                const hasAdminClaim = decodedToken.claims.admin === true;
-                const hasManagerClaim = decodedToken.claims.manager === true;
-                
-                // For creating users, admin and manager claims are typically required
-                if (!hasAdminClaim) {
-                    console.error('User does not have admin claims after refresh:', decodedToken.claims);
-                    throw new Error('User does not have admin claims. Please log out and log back in to refresh your permissions.');
+                const claims = decodedToken.claims as AuthClaims;
+                const targetRole = userWithDefaults.role as UserRole;
+
+                if (!canManageRoleWithClaims(claims, targetRole)) {
+                    console.error('User does not have permission to create the requested role:', {
+                        claims,
+                        targetRole
+                    });
+                    throw new Error(`Insufficient permissions to create a ${targetRole} user.`);
                 }
                 
-                // Additional check for super admin creating other super admins
-                const targetRole = userWithDefaults.role;
-                if (targetRole === 'super-admin' && !(hasAdminClaim && hasManagerClaim)) {
-                    console.error('Only super admins (admin + manager claims) can create other super admins');
-                    throw new Error('Only super admins can create other super admins');
-                }
-                
-                console.log('User has proper admin claims, proceeding with createUser call');
+                console.log('User has proper role-management claims, proceeding with createUser call');
             }
         } catch (refreshError) {
             console.error('Error refreshing token before createUser:', refreshError);
@@ -2371,32 +2762,26 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
         
         // Call the Cloud Function to create the user in both Auth and Firestore
         try {
-            let email = userWithDefaults.email;
-            if (!email) {
-                // Use the username to create an email with the proper domain
-                email = `${userWithDefaults.username}@jm505.com`;
-            }
-            
-            // Get functions instance with explicit region
-            const functions = getFunctions();
-            functions.region = 'us-central1'; // Ensure the correct region is used
-            
-            const callable = httpsCallable(functions, 'createUser');
+            const callable = await getCallableFunction('createUser');
             const result: any = await callable({
-                email: email,
+                email: normalizedEmail,
                 password: user.password,
-                name: userWithDefaults.name,
+                name: userWithDefaults.name.trim(),
                 role: userWithDefaults.role,
+                branchScopeType: userWithDefaults.branchScopeType,
+                branchIds: userWithDefaults.branchIds,
                 branchId: userWithDefaults.branchId,
-                username: userWithDefaults.username
+                username: normalizedUsername
             });
                 
             // Add the user to local state with the UID from Firebase Auth
             set((state) => ({ 
                 users: [...state.users, { 
                     ...userWithDefaults,
+                    name: userWithDefaults.name.trim(),
+                    username: normalizedUsername,
                     id: result.data.uid,
-                    email: email, // Ensure email is set in the local state
+                    email: normalizedEmail, // Ensure email is set in the local state
                     password: undefined // Don't store password locally
                 }]
             }));
@@ -2435,6 +2820,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             username: '',
             email: '',
             role: 'staff', // Default role
+            branchScopeType: 'branch' as const,
+            branchIds: ['MAIN'],
             branchId: 'MAIN', // Default branch
             ...user
         };
@@ -2443,8 +2830,11 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
         const currentUser = get().users.find(u => u.id === id);
         const roleChanged = currentUser && currentUser.role !== user.role;
         const branchChanged = currentUser && currentUser.branchId !== user.branchId;
+        const branchScopeChanged = currentUser &&
+            (currentUser.branchScopeType !== user.branchScopeType ||
+             JSON.stringify(currentUser.branchIds || []) !== JSON.stringify(user.branchIds || []));
 
-        console.log(`Updating user ${id}: role changed: ${roleChanged}, branch changed: ${branchChanged}`);
+        console.log(`Updating user ${id}: role changed: ${roleChanged}, branch changed: ${branchChanged}, branch scope changed: ${branchScopeChanged}`);
         console.log(`Current user role: ${currentUser?.role}, New role: ${user.role}`);
 
         // Optimistically update local state
@@ -2465,10 +2855,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             
             if (hasAuthChanges) {
                 // Use the cloud function to update user profile in Firebase Auth
-                const functions = getFunctions();
-                functions.region = 'us-central1'; // Ensure the correct region is used
-                
-                const callable = httpsCallable(functions, 'updateUserProfile');
+                const callable = await getCallableFunction('updateUserProfile');
                 const result = await callable({
                     userId: id,
                     name: data.name || undefined,
@@ -2491,15 +2878,16 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             }
 
             // Update Firebase Auth custom claims if role or branch changed
-            if (roleChanged || branchChanged) {
-                console.log(`Updating custom claims for user ${id}: role=${user.role}, branch=${user.branchId}`);
+            if (roleChanged || branchChanged || branchScopeChanged) {
+                console.log(`Updating custom claims for user ${id}: role=${user.role}, branch=${user.branchId}, branchScopeType=${user.branchScopeType}`);
                 // Call the Cloud Function to update custom claims
                 try {
-                    const functions = getFunctions();
-                    const updateClaims = httpsCallable(functions, 'updateUserClaims');
+                    const updateClaims = await getCallableFunction('updateUserClaims');
                     const claimsResult = await updateClaims({
                         userId: id,
                         role: user.role,
+                        branchScopeType: user.branchScopeType,
+                        branchIds: user.branchIds,
                         branchId: user.branchId
                     });
 
@@ -2544,28 +2932,14 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
         }
     },
     deleteUser: async (id) => {
-        // Find the user before deletion to enable rollback if needed
-        const userToDelete = get().users.find(u => u.id === id);
-        
-        // Optimistically update local state
-        set(state => ({ users: state.users.filter(u => u.id !== id) }));
-        
         try {
-            // Get functions instance with explicit region
-            const functions = getFunctions();
-            functions.region = 'us-central1'; // Ensure the correct region is used
-            
-            const callable = httpsCallable(functions, 'deleteUser');
+            const callable = await getCallableFunction('deleteUser');
             const result = await callable({ userId: id });
             
+            set(state => ({ users: state.users.filter(u => u.id !== id) }));
             console.log('User deleted successfully from both Auth and Firestore:', result.data);
         } catch (error: any) {
             console.error("Error deleting user via Cloud Function:", error);
-            
-            // Revert optimistic update if there was an error
-            if (userToDelete) {
-                set(state => ({ users: [...state.users, userToDelete] }));
-            }
             
             // Provide more specific error messages based on error type
             let errorMessage = "Failed to delete user";
@@ -2579,11 +2953,17 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                     errorMessage = "You don't have permission to delete users. Please ensure you're logged in as an admin and have refreshed your session.";
                 } else if (errorMessage.includes('permission-denied')) {
                     errorMessage = "Permission denied. You may not have the required privileges to delete users.";
+                } else if (errorMessage.includes('not-found')) {
+                    errorMessage = "User not found. They may have already been deleted.";
+                } else if (errorMessage.includes('Default super admin account')) {
+                    errorMessage = "The default super admin account cannot be deleted.";
+                } else if (errorMessage.includes('Cannot delete')) {
+                    errorMessage = "You do not have permission to delete this user role.";
                 }
             }
             
             console.error('Specific error message:', errorMessage);
-            throw new Error(errorMessage); // Re-throw with more specific error message
+            throw new Error(errorMessage);
         }
     },
 
@@ -2596,429 +2976,50 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     // Marketplace Actions
     updateShopeeSettings: (settings) => set((state) => ({ shopeeSettings: { ...state.shopeeSettings, ...settings } })),
     syncShopeeOrders: async () => {
-        try {
-            const state = get();
-            if (!state.shopeeSettings.isConnected) return;
-            
-            const ShopeeAPI = (await import('../utils/marketplace/shopeeAPI')).default;
-            const shopeeAPI = new ShopeeAPI({
-                partnerId: state.shopeeSettings.partnerId,
-                secretKey: state.shopeeSettings.secretKey,
-                shopId: state.shopeeSettings.shopId
-            });
-            
-            const { orders } = await shopeeAPI.fetchOrders({ pageSize: 100 });
-            
-            set((s) => ({
-                shopeeOrders: orders.map((o: any) => ({
-                    orderSn: o.order_sn,
-                    orderStatus: o.order_status,
-                    createTime: o.create_time,
-                    totalAmount: o.total_amount,
-                    buyerUsername: o.buyer_username,
-                    items: o.items || []
-                }))
-            }));
-            
-            // Add notification
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'success' as const,
-                title: 'Shopee Sync',
-                message: `Successfully synced ${orders.length} orders`,
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        } catch (error: any) {
-            console.error('Shopee sync error:', error);
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'error' as const,
-                title: 'Shopee Sync Failed',
-                message: error.message || 'Failed to sync Shopee orders',
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        }
+        const actions = await loadMarketplaceActions();
+        return actions.syncShopeeOrders({ set, get });
     },
     shipShopeeOrder: (sn, tracking) => set((state) => ({ shopeeOrders: state.shopeeOrders.map(o => o.orderSn === sn ? { ...o, orderStatus: 'SHIPPED', trackingNumber: tracking } : o) })),
     
     updateLazadaSettings: (settings) => set((state) => ({ lazadaSettings: { ...state.lazadaSettings, ...settings } })),
     syncLazadaOrders: async () => {
-        try {
-            const state = get();
-            if (!state.lazadaSettings.isConnected) return;
-            
-            const LazadaAPI = (await import('../utils/marketplace/lazadaAPI')).default;
-            const lazadaAPI = new LazadaAPI({
-                appKey: state.lazadaSettings.appKey,
-                appSecret: state.lazadaSettings.appSecret,
-                accessToken: state.lazadaSettings.accessToken
-            });
-            
-            const { orders, total } = await lazadaAPI.fetchOrders({ limit: 100 });
-            
-            set((s) => ({
-                lazadaOrders: orders.map((o: any) => ({
-                    orderId: o.order_id,
-                    status: o.status,
-                    price: o.price,
-                    createdAt: o.created_at,
-                    customerName: o.customer_name,
-                    items: o.items || []
-                }))
-            }));
-            
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'success' as const,
-                title: 'Lazada Sync',
-                message: `Successfully synced ${orders.length} orders`,
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        } catch (error: any) {
-            console.error('Lazada sync error:', error);
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'error' as const,
-                title: 'Lazada Sync Failed',
-                message: error.message || 'Failed to sync Lazada orders',
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        }
+        const actions = await loadMarketplaceActions();
+        return actions.syncLazadaOrders({ set, get });
     },
     shipLazadaOrder: (id, tracking) => set((state) => ({ lazadaOrders: state.lazadaOrders.map(o => o.orderId === id ? { ...o, status: 'shipped' } : o) })),
     
     updateMetaSettings: (settings) => set((state) => ({ metaSettings: { ...state.metaSettings, ...settings } })),
     syncMetaCatalog: async () => {
-        try {
-            const state = get();
-            if (!state.metaSettings.isConnected) return;
-            
-            const MetaAPI = (await import('../utils/marketplace/metaAPI')).default;
-            const metaAPI = new MetaAPI({
-                accessToken: state.metaSettings.accessToken,
-                catalogId: state.metaSettings.catalogId,
-                pageId: state.metaSettings.pageId,
-                businessId: state.metaSettings.businessId,
-                pixelId: state.metaSettings.pixelId
-            });
-            
-            const { products } = await metaAPI.fetchCatalogProducts({ limit: 100 });
-            
-            set((s) => ({
-                products: s.products.map(p => ({
-                    ...p,
-                    // Update products with Meta catalog data if matching
-                }))
-            }));
-            
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'success' as const,
-                title: 'Meta Catalog Sync',
-                message: `Successfully synced ${products.length} products`,
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        } catch (error: any) {
-            console.error('Meta sync error:', error);
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'error' as const,
-                title: 'Meta Sync Failed',
-                message: error.message || 'Failed to sync Meta catalog',
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        }
+        const actions = await loadMarketplaceActions();
+        return actions.syncMetaCatalog({ set, get });
     },
 
     updateTikTokSettings: (settings) => set((state) => ({ tikTokSettings: { ...state.tikTokSettings, ...settings } })),
     syncTikTokOrders: async () => {
-        try {
-            const state = get();
-            if (!state.tikTokSettings.isConnected) return;
-            
-            const TikTokAPI = (await import('../utils/marketplace/tiktokAPI')).default;
-            const tiktokAPI = new TikTokAPI({
-                appKey: state.tikTokSettings.appKey,
-                appSecret: state.tikTokSettings.appSecret,
-                accessToken: state.tikTokSettings.accessToken,
-                shopId: state.tikTokSettings.shopId
-            });
-            
-            const { orders } = await tiktokAPI.fetchOrders({ pageSize: 100 });
-            
-            set((s) => ({
-                tikTokOrders: orders.map((o: any) => ({
-                    orderId: o.order_id,
-                    orderStatus: o.order_status,
-                    createTime: o.create_time,
-                    totalAmount: o.total_amount,
-                    buyerName: o.buyer_name,
-                    lineItems: o.line_items || []
-                }))
-            }));
-            
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'success' as const,
-                title: 'TikTok Sync',
-                message: `Successfully synced ${orders.length} orders`,
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        } catch (error: any) {
-            console.error('TikTok sync error:', error);
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'error' as const,
-                title: 'TikTok Sync Failed',
-                message: error.message || 'Failed to sync TikTok orders',
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        }
+        const actions = await loadMarketplaceActions();
+        return actions.syncTikTokOrders({ set, get });
     },
     shipTikTokOrder: (id, tracking) => set((state) => ({ tikTokOrders: state.tikTokOrders.map(o => o.orderId === id ? { ...o, orderStatus: 'DELIVERED', trackingNumber: tracking } : o) })),
 
     // Marketing Content Sync Functions
     syncProductMarketingToShopee: async (productId: string) => {
-        try {
-            const state = get();
-            if (!state.shopeeSettings.isConnected) return;
-            
-            // Get the product
-            const product = state.products.find(p => p.id === productId);
-            if (!product) {
-                throw new Error('Product not found');
-            }
-            
-            const ShopeeAPI = (await import('../utils/marketplace/shopeeAPI')).default;
-            const shopeeAPI = new ShopeeAPI({
-                partnerId: state.shopeeSettings.partnerId,
-                secretKey: state.shopeeSettings.secretKey,
-                shopId: state.shopeeSettings.shopId
-            });
-            
-            // Sync each variant's marketing content
-            const results = [];
-            for (const variant of product.variants) {
-                const marketingData = {
-                    name: variant.marketingTitle || product.marketingContent?.title || `${product.name} - ${variant.name}`,
-                    description: variant.marketingDescription || product.marketingContent?.description || product.description,
-                    tags: variant.marketingTags || (product.marketingContent?.title ? [product.marketingContent.title] : []) ||
-                          [product.brand, product.category, product.model].filter(Boolean) as string[]
-                };
-                
-                const result = await shopeeAPI.updateProductMarketing(variant.id, marketingData);
-                results.push(result);
-            }
-            
-            const successCount = results.filter(r => r).length;
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'success' as const,
-                title: 'Shopee Marketing Sync',
-                message: `Successfully synced marketing content for ${successCount} variants`,
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        } catch (error: any) {
-            console.error('Shopee marketing sync error:', error);
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'error' as const,
-                title: 'Shopee Marketing Sync Failed',
-                message: error.message || 'Failed to sync marketing content to Shopee',
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        }
+        const actions = await loadMarketplaceActions();
+        return actions.syncProductMarketingToShopee({ set, get }, productId);
     },
 
     syncProductMarketingToLazada: async (productId: string) => {
-        try {
-            const state = get();
-            if (!state.lazadaSettings.isConnected) return;
-            
-            // Get the product
-            const product = state.products.find(p => p.id === productId);
-            if (!product) {
-                throw new Error('Product not found');
-            }
-            
-            const LazadaAPI = (await import('../utils/marketplace/lazadaAPI')).default;
-            const lazadaAPI = new LazadaAPI({
-                appKey: state.lazadaSettings.appKey,
-                appSecret: state.lazadaSettings.appSecret,
-                accessToken: state.lazadaSettings.accessToken
-            });
-            
-            // Sync each variant's marketing content
-            const results = [];
-            for (const variant of product.variants) {
-                const marketingData = {
-                    name: variant.marketingTitle || product.marketingContent?.title || `${product.name} - ${variant.name}`,
-                    description: variant.marketingDescription || product.marketingContent?.description || product.description,
-                    tags: variant.marketingTags || (product.marketingContent?.title ? [product.marketingContent.title] : []) ||
-                          [product.brand, product.category, product.model].filter(Boolean) as string[]
-                };
-                
-                const result = await lazadaAPI.updateProductMarketing(variant.id, marketingData);
-                results.push(result);
-            }
-            
-            const successCount = results.filter(r => r).length;
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'success' as const,
-                title: 'Lazada Marketing Sync',
-                message: `Successfully synced marketing content for ${successCount} variants`,
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        } catch (error: any) {
-            console.error('Lazada marketing sync error:', error);
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'error' as const,
-                title: 'Lazada Marketing Sync Failed',
-                message: error.message || 'Failed to sync marketing content to Lazada',
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        }
+        const actions = await loadMarketplaceActions();
+        return actions.syncProductMarketingToLazada({ set, get }, productId);
     },
 
     syncProductMarketingToTikTok: async (productId: string) => {
-        try {
-            const state = get();
-            if (!state.tikTokSettings.isConnected) return;
-            
-            // Get the product
-            const product = state.products.find(p => p.id === productId);
-            if (!product) {
-                throw new Error('Product not found');
-            }
-            
-            const TikTokAPI = (await import('../utils/marketplace/tiktokAPI')).default;
-            const tiktokAPI = new TikTokAPI({
-                appKey: state.tikTokSettings.appKey,
-                appSecret: state.tikTokSettings.appSecret,
-                accessToken: state.tikTokSettings.accessToken,
-                shopId: state.tikTokSettings.shopId
-            });
-            
-            // Sync each variant's marketing content
-            const results = [];
-            for (const variant of product.variants) {
-                const marketingData = {
-                    name: variant.marketingTitle || product.marketingContent?.title || `${product.name} - ${variant.name}`,
-                    description: variant.marketingDescription || product.marketingContent?.description || product.description,
-                    tags: variant.marketingTags || (product.marketingContent?.title ? [product.marketingContent.title] : []) ||
-                          [product.brand, product.category, product.model].filter(Boolean) as string[]
-                };
-                
-                const result = await tiktokAPI.updateProductMarketing(variant.id, marketingData);
-                results.push(result);
-            }
-            
-            const successCount = results.filter(r => r).length;
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'success' as const,
-                title: 'TikTok Marketing Sync',
-                message: `Successfully synced marketing content for ${successCount} variants`,
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        } catch (error: any) {
-            console.error('TikTok marketing sync error:', error);
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'error' as const,
-                title: 'TikTok Marketing Sync Failed',
-                message: error.message || 'Failed to sync marketing content to TikTok',
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        }
+        const actions = await loadMarketplaceActions();
+        return actions.syncProductMarketingToTikTok({ set, get }, productId);
     },
 
     syncProductMarketingToMeta: async (productId: string) => {
-        try {
-            const state = get();
-            if (!state.metaSettings.isConnected) return;
-            
-            // Get the product
-            const product = state.products.find(p => p.id === productId);
-            if (!product) {
-                throw new Error('Product not found');
-            }
-            
-            const MetaAPI = (await import('../utils/marketplace/metaAPI')).default;
-            const metaAPI = new MetaAPI({
-                accessToken: state.metaSettings.accessToken,
-                catalogId: state.metaSettings.catalogId,
-                pageId: state.metaSettings.pageId,
-                businessId: state.metaSettings.businessId,
-                pixelId: state.metaSettings.pixelId
-            });
-            
-            // Sync each variant's marketing content
-            const results = [];
-            for (const variant of product.variants) {
-                const marketingData = {
-                    name: variant.marketingTitle || product.marketingContent?.title || `${product.name} - ${variant.name}`,
-                    description: variant.marketingDescription || product.marketingContent?.description || product.description,
-                    tags: variant.marketingTags || (product.marketingContent?.title ? [product.marketingContent.title] : []) ||
-                          [product.brand, product.category, product.model].filter(Boolean) as string[]
-                };
-                
-                const result = await metaAPI.updateProductMarketing(variant.id, marketingData);
-                results.push(result);
-            }
-            
-            const successCount = results.filter(r => r).length;
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'success' as const,
-                title: 'Meta Marketing Sync',
-                message: `Successfully synced marketing content for ${successCount} variants`,
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        } catch (error: any) {
-            console.error('Meta marketing sync error:', error);
-            const newNotif = {
-                id: `NOTIF-${Date.now()}`,
-                type: 'error' as const,
-                title: 'Meta Marketing Sync Failed',
-                message: error.message || 'Failed to sync marketing content to Meta',
-                timestamp: new Date(),
-                read: false
-            };
-            set((s) => ({ notifications: [newNotif, ...s.notifications] }));
-        }
+        const actions = await loadMarketplaceActions();
+        return actions.syncProductMarketingToMeta({ set, get }, productId);
     },
 
     addPlatform: (name) => set((state) => ({ platforms: [...state.platforms, name] })),
@@ -3152,8 +3153,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     addLoyaltyPoints: (customerId, points, purchaseAmount = 0) => set((state) => ({
         customers: state.customers.map(customer => {
             if (customer.id === customerId) {
-                const newPoints = customer.loyaltyPoints + points;
-                const totalPurchases = purchaseAmount > 0 ? customer.totalPurchases + purchaseAmount : customer.totalPurchases;
+                const newPoints = Math.max(0, customer.loyaltyPoints + points);
                 
                 // Determine new tier based on points
                 let newTier: 'Bronze' | 'Silver' | 'Gold' | 'Platinum' = 'Bronze';
@@ -3171,8 +3171,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                     ...customer,
                     loyaltyPoints: newPoints,
                     loyaltyTier: newTier,
-                    totalPurchases: totalPurchases,
-                    lastPurchaseDate: purchaseAmount > 0 ? new Date() : customer.lastPurchaseDate,
+                    totalPurchases: customer.totalPurchases,
+                    lastPurchaseDate: customer.lastPurchaseDate,
                     loyaltyJoinDate: customer.loyaltyJoinDate || new Date()
                 };
             }
@@ -3322,41 +3322,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // --- Layaway Management ---
     createLayawayOrder: async (order) => {
-        const newOrder = {
-            ...order,
-            id: `LAY-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            layawayOrders: [...state.layawayOrders, newOrder]
-        }));
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the order data to remove undefined values before sending to Firestore
-                const cleanedOrder = JSON.parse(JSON.stringify({
-                    ...order,
-                    branchId: get().currentBranchId,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'layawayOrders'), cleanedOrder);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    layawayOrders: state.layawayOrders.map(order => 
-                        order.id === newOrder.id ? { ...order, id: docRef.id } : order
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding layaway order:", error);
-            }
-        }
+        const actions = await loadCheckoutAdminActions();
+        return actions.createLayawayOrder({ set, get }, order);
     },
     
     
@@ -3553,55 +3520,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // Issue a new gift card
     issueGiftCard: async (card) => {
-        const newCard: GiftCard = {
-            ...card,
-            id: `GC-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            issuedDate: new Date(),
-            transactions: [
-                {
-                    id: `TXN-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-                    date: new Date(),
-                    amount: card.initialBalance,
-                    type: 'issue',
-                    staffId: get().currentUser?.id || 'unknown'
-                }
-            ]
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            giftCards: [...state.giftCards, newCard]
-        }));
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the card data to remove undefined values before sending to Firestore
-                const cleanedCard = JSON.parse(JSON.stringify({
-                    ...card,
-                    branchId: get().currentBranchId,
-                    issuedDate: serverTimestamp(),
-                    transactions: [{
-                        id: `TXN-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-                        date: serverTimestamp(),
-                        amount: card.initialBalance,
-                        type: 'issue',
-                        staffId: get().currentUser?.id || 'unknown'
-                    }]
-                }));
-                
-                const docRef = await addDoc(collection(db, 'giftCards'), cleanedCard);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    giftCards: state.giftCards.map(card => 
-                        card.id === newCard.id ? { ...card, id: docRef.id } : card
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding gift card:", error);
-            }
-        }
+        const actions = await loadCheckoutAdminActions();
+        return actions.issueGiftCard({ set, get }, card);
     },
     
     
@@ -3657,343 +3577,50 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // Appointment Scheduling Actions
     addAppointment: async (appointment) => {
-        const newAppointment: Appointment = {
-            ...appointment,
-            id: `APT-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            appointments: [...state.appointments, newAppointment]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding appointment');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding appointment:', refreshError);
-            }
-            
-            // Check if the user has the required staff permissions
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasStaffPermissions = tokenResult.claims.staff === true || tokenResult.claims.admin === true || tokenResult.claims.manager === true;
-            
-            if (!hasStaffPermissions) {
-                throw new Error('Insufficient permissions to add appointments. User must have staff, manager, or admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the appointment data to remove undefined values before sending to Firestore
-                const cleanedAppointment = JSON.parse(JSON.stringify({
-                    ...appointment,
-                    branchId: get().currentBranchId,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'appointments'), cleanedAppointment);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    appointments: state.appointments.map(apt => 
-                        apt.id === newAppointment.id ? { ...apt, id: docRef.id } : apt
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding appointment:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addAppointment({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, appointment);
     },
     
     updateAppointment: async (appointmentId, updates) => {
-        // Optimistically update local state
-        set((state) => ({
-            appointments: state.appointments.map(appointment =>
-                appointment.id === appointmentId
-                    ? { ...appointment, ...updates, updatedAt: new Date() }
-                    : appointment
-            )
-        }));
-
-        // Update in Firestore
-        if (db) {
-            try {
-                const docRef = doc(db, 'appointments', appointmentId);
-                
-                // Clean the updates data to remove undefined values before sending to Firestore
-                const cleanedUpdates = JSON.parse(JSON.stringify({
-                    ...updates,
-                    updatedAt: serverTimestamp()
-                }));
-                
-                await updateDoc(docRef, cleanedUpdates);
-            } catch (error) {
-                console.error("Error updating appointment:", error);
-                // Revert local state on error - would need original state, simplified for now
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.updateAppointment({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, appointmentId, updates);
     },
     
     deleteAppointment: async (appointmentId) => {
-        // Store for potential rollback
-        const appointmentToDelete = get().appointments.find(apt => apt.id === appointmentId);
-
-        // Optimistically update local state
-        set((state) => ({
-            appointments: state.appointments.filter(appointment => appointment.id !== appointmentId)
-        }));
-
-        // Delete from Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                await deleteDoc(doc(db, 'appointments', appointmentId));
-            } catch (error) {
-                console.error("Error deleting appointment:", error);
-                // Restore local state on error
-                if (appointmentToDelete) {
-                    set((state) => ({ appointments: [...state.appointments, appointmentToDelete] }));
-                }
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.deleteAppointment({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, appointmentId);
     },
-    
-    updateAppointmentSettings: (settings) => set((state) => ({
-        appSettings: {
-            ...state.appSettings,
-            appointments: {
-                ...state.appSettings.appointments,
-                ...settings
-            }
-        }
-    })),
-    
-    // Bank Reconciliation Actions
+
     addBankAccount: async (account) => {
-        const newAccount: BankAccount = {
-            ...account,
-            id: `BA-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            bankAccounts: [...state.bankAccounts, newAccount]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding bank account');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding bank account:', refreshError);
-            }
-            
-            // Check if the user has the required admin permissions (according to rules, only admins can manage bank accounts)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasAdminPermissions = tokenResult.claims.admin === true;
-            
-            if (!hasAdminPermissions) {
-                throw new Error('Insufficient permissions to add bank accounts. User must have admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the account data to remove undefined values before sending to Firestore
-                const cleanedAccount = JSON.parse(JSON.stringify({
-                    ...account,
-                    branchId: get().currentBranchId,
-                    createdAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'bankAccounts'), cleanedAccount);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    bankAccounts: state.bankAccounts.map(acc => 
-                        acc.id === newAccount.id ? { ...acc, id: docRef.id } : acc
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding bank account:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addBankAccount({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, account);
     },
     
     updateBankAccount: async (account) => {
-        // Optimistically update local state
-        set((state) => ({
-            bankAccounts: state.bankAccounts.map(bankAccount =>
-                bankAccount.id === account.id
-                    ? { ...bankAccount, ...account }
-                    : bankAccount
-            )
-        }));
-
-        // Update in Firestore
-        if (db) {
-            try {
-                const { id, ...data } = account;
-                
-                // Clean the account data to remove undefined values before sending to Firestore
-                const cleanedData = JSON.parse(JSON.stringify(data));
-                
-                const docRef = doc(db, 'bankAccounts', id);
-                await updateDoc(docRef, cleanedData);
-            } catch (error) {
-                console.error("Error updating bank account:", error);
-                // Revert local state on error - would need original state, simplified for now
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.updateBankAccount({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, account);
     },
     
     deleteBankAccount: async (id) => {
-        // Store for potential rollback
-        const accountToDelete = get().bankAccounts.find(acc => acc.id === id);
-
-        // Optimistically update local state
-        set((state) => ({
-            bankAccounts: state.bankAccounts.filter(account => account.id !== id)
-        }));
-
-        // Delete from Firestore
-        if (db) {
-            try {
-                await deleteDoc(doc(db, 'bankAccounts', id));
-            } catch (error) {
-                console.error("Error deleting bank account:", error);
-                // Restore local state on error
-                if (accountToDelete) {
-                    set((state) => ({ bankAccounts: [...state.bankAccounts, accountToDelete] }));
-                }
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.deleteBankAccount({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id);
     },
-    
+
     addBankReconciliation: async (reconciliation) => {
-        const newReconciliation: BankReconciliation = {
-            ...reconciliation,
-            id: `BR-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            bankReconciliations: [...state.bankReconciliations, newReconciliation]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding bank reconciliation');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding bank reconciliation:', refreshError);
-            }
-            
-            // Check if the user has the required admin permissions (according to rules, only admins can manage bank reconciliations)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasAdminPermissions = tokenResult.claims.admin === true;
-            
-            if (!hasAdminPermissions) {
-                throw new Error('Insufficient permissions to add bank reconciliations. User must have admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the reconciliation data to remove undefined values before sending to Firestore
-                const cleanedReconciliation = JSON.parse(JSON.stringify({
-                    ...reconciliation,
-                    branchId: get().currentBranchId,
-                    createdAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'bankReconciliations'), cleanedReconciliation);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    bankReconciliations: state.bankReconciliations.map(rec => 
-                        rec.id === newReconciliation.id ? { ...rec, id: docRef.id } : rec
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding bank reconciliation:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addBankReconciliation({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, reconciliation);
     },
     
     updateBankReconciliation: async (id, updates) => {
-        // Optimistically update local state
-        set((state) => ({
-            bankReconciliations: state.bankReconciliations.map(reconciliation =>
-                reconciliation.id === id
-                    ? { ...reconciliation, ...updates }
-                    : reconciliation
-            )
-        }));
-
-        // Update in Firestore
-        if (db) {
-            try {
-                const docRef = doc(db, 'bankReconciliations', id);
-                
-                // Clean the updates data to remove undefined values before sending to Firestore
-                const cleanedUpdates = JSON.parse(JSON.stringify(updates));
-                
-                await updateDoc(docRef, cleanedUpdates);
-            } catch (error) {
-                console.error("Error updating bank reconciliation:", error);
-                // Revert local state on error - would need original state, simplified for now
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.updateBankReconciliation({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id, updates);
     },
     
     deleteBankReconciliation: async (id) => {
-        // Store for potential rollback
-        const reconciliationToDelete = get().bankReconciliations.find(rec => rec.id === id);
-
-        // Optimistically update local state
-        set((state) => ({
-            bankReconciliations: state.bankReconciliations.filter(reconciliation => reconciliation.id !== id)
-        }));
-
-        // Delete from Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                await deleteDoc(doc(db, 'bankReconciliations', id));
-            } catch (error) {
-                console.error("Error deleting bank reconciliation:", error);
-                // Restore local state on error
-                if (reconciliationToDelete) {
-                    set((state) => ({ bankReconciliations: [...state.bankReconciliations, reconciliationToDelete] }));
-                }
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.deleteBankReconciliation({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id);
     },
-    
+
     updateBankReconciliationSettings: (settings) => set((state) => ({
         appSettings: {
             ...state.appSettings,
@@ -4006,171 +3633,23 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // Training Actions
     addTrainingCourse: async (course) => {
-        const newCourse = {
-            ...course,
-            id: `TC-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            trainingCourses: [...state.trainingCourses, newCourse]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding training course');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding training course:', refreshError);
-            }
-            
-            // Check if the user has the required admin permissions (according to rules, only admins can manage training courses)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasAdminPermissions = tokenResult.claims.admin === true;
-            
-            if (!hasAdminPermissions) {
-                throw new Error('Insufficient permissions to add training courses. User must have admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the course data to remove undefined values before sending to Firestore
-                const cleanedCourse = JSON.parse(JSON.stringify({
-                    ...course,
-                    branchId: get().currentBranchId,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'trainingCourses'), cleanedCourse);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    trainingCourses: state.trainingCourses.map(c => 
-                        c.id === newCourse.id ? { ...c, id: docRef.id } : c
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding training course:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addTrainingCourse({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, course);
     },
     
     updateTrainingCourse: async (id, updates) => {
-        // Optimistically update local state
-        set((state) => ({
-            trainingCourses: state.trainingCourses.map(course =>
-                course.id === id
-                    ? { ...course, ...updates, updatedAt: new Date() }
-                    : course
-            )
-        }));
-
-        // Update in Firestore
-        if (db) {
-            try {
-                const docRef = doc(db, 'trainingCourses', id);
-                
-                // Clean the updates data to remove undefined values before sending to Firestore
-                const cleanedUpdates = JSON.parse(JSON.stringify({
-                    ...updates,
-                    updatedAt: serverTimestamp()
-                }));
-                
-                await updateDoc(docRef, cleanedUpdates);
-            } catch (error) {
-                console.error("Error updating training course:", error);
-                // Revert local state on error - would need original state, simplified for now
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.updateTrainingCourse({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id, updates);
     },
     
     deleteTrainingCourse: async (id) => {
-        // Store for potential rollback
-        const courseToDelete = get().trainingCourses.find(c => c.id === id);
-
-        // Optimistically update local state
-        set((state) => ({
-            trainingCourses: state.trainingCourses.filter(course => course.id !== id)
-        }));
-
-        // Delete from Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                await deleteDoc(doc(db, 'trainingCourses', id));
-            } catch (error) {
-                console.error("Error deleting training course:", error);
-                // Restore local state on error
-                if (courseToDelete) {
-                    set((state) => ({ trainingCourses: [...state.trainingCourses, courseToDelete] }));
-                }
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.deleteTrainingCourse({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id);
     },
-    
+
     assignTraining: async (training) => {
-        const newTraining = {
-            ...training,
-            id: `UT-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            assignedDate: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            userTrainings: [...state.userTrainings, newTraining]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before assigning training');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before assigning training:', refreshError);
-            }
-            
-            // Check if the user has the required admin permissions (according to rules, only admins can manage user trainings)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasAdminPermissions = tokenResult.claims.admin === true;
-            
-            if (!hasAdminPermissions) {
-                throw new Error('Insufficient permissions to assign trainings. User must have admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the training data to remove undefined values before sending to Firestore
-                const cleanedTraining = JSON.parse(JSON.stringify({
-                    ...training,
-                    branchId: get().currentBranchId,
-                    assignedDate: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'userTrainings'), cleanedTraining);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    userTrainings: state.userTrainings.map(t => 
-                        t.id === newTraining.id ? { ...t, id: docRef.id } : t
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding user training:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.assignTraining({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, training);
     },
     
     updateTrainingProgress: (id, updates) => set((state) => ({
@@ -4196,117 +3675,20 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // Performance Evaluation Actions
     addPerformanceEvaluation: async (evaluation) => {
-        const newEvaluation = {
-            ...evaluation,
-            id: `PE-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            performanceEvaluations: [...state.performanceEvaluations, newEvaluation]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding performance evaluation');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding performance evaluation:', refreshError);
-            }
-            
-            // Check if the user has the required admin permissions (according to rules, only admins can manage performance evaluations)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasAdminPermissions = tokenResult.claims.admin === true;
-            
-            if (!hasAdminPermissions) {
-                throw new Error('Insufficient permissions to add performance evaluations. User must have admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the evaluation data to remove undefined values before sending to Firestore
-                const cleanedEvaluation = JSON.parse(JSON.stringify({
-                    ...evaluation,
-                    branchId: get().currentBranchId,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'performanceEvaluations'), cleanedEvaluation);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    performanceEvaluations: state.performanceEvaluations.map(e => 
-                        e.id === newEvaluation.id ? { ...e, id: docRef.id } : e
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding performance evaluation:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addPerformanceEvaluation({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, evaluation);
     },
     
     updatePerformanceEvaluation: async (id, updates) => {
-        // Optimistically update local state
-        set((state) => ({
-            performanceEvaluations: state.performanceEvaluations.map(evaluation =>
-                evaluation.id === id
-                    ? { ...evaluation, ...updates, updatedAt: new Date() }
-                    : evaluation
-            )
-        }));
-
-        // Update in Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                const docRef = doc(db, 'performanceEvaluations', id);
-                
-                // Clean the updates data to remove undefined values before sending to Firestore
-                const cleanedUpdates = JSON.parse(JSON.stringify({
-                    ...updates,
-                    updatedAt: serverTimestamp()
-                }));
-                
-                await updateDoc(docRef, cleanedUpdates);
-            } catch (error) {
-                console.error("Error updating performance evaluation:", error);
-                // Revert local state on error - would need original state, simplified for now
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.updatePerformanceEvaluation({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id, updates);
     },
     
     deletePerformanceEvaluation: async (id) => {
-        // Store for potential rollback
-        const evaluationToDelete = get().performanceEvaluations.find(e => e.id === id);
-
-        // Optimistically update local state
-        set((state) => ({
-            performanceEvaluations: state.performanceEvaluations.filter(evaluation => evaluation.id !== id)
-        }));
-
-        // Delete from Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                await deleteDoc(doc(db, 'performanceEvaluations', id));
-            } catch (error) {
-                console.error("Error deleting performance evaluation:", error);
-                // Restore local state on error
-                if (evaluationToDelete) {
-                    set((state) => ({ performanceEvaluations: [...state.performanceEvaluations, evaluationToDelete] }));
-                }
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.deletePerformanceEvaluation({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id);
     },
-    
+
     submitPerformanceEvaluation: (id) => set((state) => ({
         performanceEvaluations: state.performanceEvaluations.map(evaluation => 
             evaluation.id === id 
@@ -4325,117 +3707,20 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // Time and Attendance Tracking Actions
     addTimeEntry: async (entry) => {
-        const newEntry = {
-            ...entry,
-            id: `TE-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            timeEntries: [...state.timeEntries, newEntry]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding time entry');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding time entry:', refreshError);
-            }
-            
-            // Check if the user has the required staff permissions (according to rules, staff can create/update time entries)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasStaffPermissions = tokenResult.claims.staff === true || tokenResult.claims.admin === true || tokenResult.claims.manager === true;
-            
-            if (!hasStaffPermissions) {
-                throw new Error('Insufficient permissions to add time entries. User must have staff, manager, or admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the entry data to remove undefined values before sending to Firestore
-                const cleanedEntry = JSON.parse(JSON.stringify({
-                    ...entry,
-                    branchId: get().currentBranchId,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'timeEntries'), cleanedEntry);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    timeEntries: state.timeEntries.map(e => 
-                        e.id === newEntry.id ? { ...e, id: docRef.id } : e
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding time entry:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addTimeEntry({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, entry);
     },
     
     updateTimeEntry: async (id, updates) => {
-        // Optimistically update local state
-        set((state) => ({
-            timeEntries: state.timeEntries.map(entry =>
-                entry.id === id
-                    ? { ...entry, ...updates, updatedAt: new Date() }
-                    : entry
-            )
-        }));
-
-        // Update in Firestore
-        if (db) {
-            try {
-                const docRef = doc(db, 'timeEntries', id);
-                
-                // Clean the updates data to remove undefined values before sending to Firestore
-                const cleanedUpdates = JSON.parse(JSON.stringify({
-                    ...updates,
-                    updatedAt: serverTimestamp()
-                }));
-                
-                await updateDoc(docRef, cleanedUpdates);
-            } catch (error) {
-                console.error("Error updating time entry:", error);
-                // Revert local state on error - would need original state, simplified for now
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.updateTimeEntry({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id, updates);
     },
     
     deleteTimeEntry: async (id) => {
-        // Store for potential rollback
-        const entryToDelete = get().timeEntries.find(entry => entry.id === id);
-
-        // Optimistically update local state
-        set((state) => ({
-            timeEntries: state.timeEntries.filter(entry => entry.id !== id)
-        }));
-
-        // Delete from Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                await deleteDoc(doc(db, 'timeEntries', id));
-            } catch (error) {
-                console.error("Error deleting time entry:", error);
-                // Restore local state on error
-                if (entryToDelete) {
-                    set((state) => ({ timeEntries: [...state.timeEntries, entryToDelete] }));
-                }
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.deleteTimeEntry({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id);
     },
-    
+
     approveTimeEntry: (id) => set((state) => ({
         timeEntries: state.timeEntries.map(entry => 
             entry.id === id 
@@ -4453,116 +3738,20 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     })),
     
     addLeaveRequest: async (request) => {
-        const newRequest = {
-            ...request,
-            id: `LR-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            leaveRequests: [...state.leaveRequests, newRequest]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding leave request');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding leave request:', refreshError);
-            }
-            
-            // Check if the user has the required staff permissions (according to rules, staff can create/update leave requests)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasStaffPermissions = tokenResult.claims.staff === true || tokenResult.claims.admin === true || tokenResult.claims.manager === true;
-            
-            if (!hasStaffPermissions) {
-                throw new Error('Insufficient permissions to add leave requests. User must have staff, manager, or admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db) {
-            try {
-                // Clean the request data to remove undefined values before sending to Firestore
-                const cleanedRequest = JSON.parse(JSON.stringify({
-                    ...request,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'leaveRequests'), cleanedRequest);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    leaveRequests: state.leaveRequests.map(r => 
-                        r.id === newRequest.id ? { ...r, id: docRef.id } : r
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding leave request:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addLeaveRequest({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, request);
     },
     
     updateLeaveRequest: async (id, updates) => {
-        // Optimistically update local state
-        set((state) => ({
-            leaveRequests: state.leaveRequests.map(request =>
-                request.id === id
-                    ? { ...request, ...updates, updatedAt: new Date() }
-                    : request
-            )
-        }));
-
-        // Update in Firestore
-        if (db) {
-            try {
-                const docRef = doc(db, 'leaveRequests', id);
-                
-                // Clean the updates data to remove undefined values before sending to Firestore
-                const cleanedUpdates = JSON.parse(JSON.stringify({
-                    ...updates,
-                    updatedAt: serverTimestamp()
-                }));
-                
-                await updateDoc(docRef, cleanedUpdates);
-            } catch (error) {
-                console.error("Error updating leave request:", error);
-                // Revert local state on error - would need original state, simplified for now
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.updateLeaveRequest({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id, updates);
     },
     
     deleteLeaveRequest: async (id) => {
-        // Store for potential rollback
-        const requestToDelete = get().leaveRequests.find(r => r.id === id);
-
-        // Optimistically update local state
-        set((state) => ({
-            leaveRequests: state.leaveRequests.filter(request => request.id !== id)
-        }));
-
-        // Delete from Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                await deleteDoc(doc(db, 'leaveRequests', id));
-            } catch (error) {
-                console.error("Error deleting leave request:", error);
-                // Restore local state on error
-                if (requestToDelete) {
-                    set((state) => ({ leaveRequests: [...state.leaveRequests, requestToDelete] }));
-                }
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.deleteLeaveRequest({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id);
     },
-    
+
     approveLeaveRequest: (id, approverId) => set((state) => ({
         leaveRequests: state.leaveRequests.map(request => 
             request.id === id 
@@ -4581,60 +3770,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // Skill Assessment Actions
     addSkill: async (skill) => {
-        const newSkill = {
-            ...skill,
-            id: `SK-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            skills: [...state.skills, newSkill]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding skill');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding skill:', refreshError);
-            }
-            
-            // Check if the user has the required admin permissions (according to rules, only admins can manage skills)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasAdminPermissions = tokenResult.claims.admin === true;
-            
-            if (!hasAdminPermissions) {
-                throw new Error('Insufficient permissions to add skills. User must have admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db && typeof db.collection === 'function') {
-            try {
-                // Clean the skill data to remove undefined values before sending to Firestore
-                const cleanedSkill = JSON.parse(JSON.stringify({
-                    ...skill,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'skills'), cleanedSkill);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    skills: state.skills.map(s => 
-                        s.id === newSkill.id ? { ...s, id: docRef.id } : s
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding skill:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addSkill({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, skill);
     },
     
     updateSkill: (id, updates) => set((state) => ({
@@ -4650,60 +3787,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     })),
     
     addUserSkill: async (userSkill) => {
-        const newUserSkill = {
-            ...userSkill,
-            id: `US-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            userSkills: [...state.userSkills, newUserSkill]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding user skill');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding user skill:', refreshError);
-            }
-            
-            // Check if the user has the required admin permissions (according to rules, only admins can manage user skills)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasAdminPermissions = tokenResult.claims.admin === true;
-            
-            if (!hasAdminPermissions) {
-                throw new Error('Insufficient permissions to add user skills. User must have admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db && typeof db.collection === 'function') {
-            try {
-                // Clean the user skill data to remove undefined values before sending to Firestore
-                const cleanedUserSkill = JSON.parse(JSON.stringify({
-                    ...userSkill,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'userSkills'), cleanedUserSkill);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    userSkills: state.userSkills.map(us => 
-                        us.id === newUserSkill.id ? { ...us, id: docRef.id } : us
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding user skill:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addUserSkill({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, userSkill);
     },
     
     updateUserSkill: (id, updates) => set((state) => ({
@@ -4719,60 +3804,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     })),
     
     addSkillAssessment: async (assessment) => {
-        const newAssessment = {
-            ...assessment,
-            id: `SA-${Date.now()}${Math.floor(Math.random() * 1000)}`,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-        
-        // Optimistically update local state
-        set((state) => ({
-            skillAssessments: [...state.skillAssessments, newAssessment]
-        }));
-        
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding skill assessment');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding skill assessment:', refreshError);
-            }
-            
-            // Check if the user has the required admin permissions (according to rules, only admins can manage skill assessments)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasAdminPermissions = tokenResult.claims.admin === true;
-            
-            if (!hasAdminPermissions) {
-                throw new Error('Insufficient permissions to add skill assessments. User must have admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db && typeof db.collection === 'function') {
-            try {
-                // Clean the assessment data to remove undefined values before sending to Firestore
-                const cleanedAssessment = JSON.parse(JSON.stringify({
-                    ...assessment,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                const docRef = await addDoc(collection(db, 'skillAssessments'), cleanedAssessment);
-                
-                // Update local state with the new ID from Firestore
-                set((state) => ({
-                    skillAssessments: state.skillAssessments.map(sa => 
-                        sa.id === newAssessment.id ? { ...sa, id: docRef.id } : sa
-                    )
-                }));
-            } catch (error) {
-                console.error("Error adding skill assessment:", error);
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addSkillAssessment({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, assessment);
     },
     
     updateSkillAssessment: (id, updates) => set((state) => ({
@@ -4815,109 +3848,16 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // Payroll Actions
     addPayroll: async (payroll) => {
-        const id = `PAY-${Date.now()}${Math.floor(Math.random() * 1000)}`;
-        const newPayroll: Payroll = {
-            ...payroll,
-            id,
-            createdAt: new Date(),
-            updatedAt: new Date()
-        };
-
-        // Optimistically update local state
-        set((state) => ({ payrolls: [...state.payrolls, newPayroll] }));
-
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before adding payroll');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before adding payroll:', refreshError);
-            }
-            
-            // Check if the user has the required admin permissions (according to rules, only admins can manage payrolls)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasAdminPermissions = tokenResult.claims.admin === true;
-            
-            if (!hasAdminPermissions) {
-                throw new Error('Insufficient permissions to add payrolls. User must have admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db && typeof db.collection === 'function') {
-            try {
-                // Clean the payroll data to remove undefined values before sending to Firestore
-                const cleanedPayroll = JSON.parse(JSON.stringify({
-                    ...payroll,
-                    id,
-                    branchId: get().currentBranchId,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp()
-                }));
-                
-                await addDoc(collection(db, 'payrolls'), cleanedPayroll);
-            } catch (error) {
-                console.error("Error adding payroll:", error);
-                // Revert local state on error
-                set((state) => ({ payrolls: state.payrolls.filter(p => p.id !== id) }));
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.addPayroll({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, payroll);
     },
     updatePayroll: async (id, updates) => {
-        // Optimistically update local state
-        set((state) => ({
-            payrolls: state.payrolls.map(payroll =>
-                payroll.id === id
-                    ? { ...payroll, ...updates, updatedAt: new Date() }
-                    : payroll
-            )
-        }));
-
-        // Update in Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                const docRef = doc(db, 'payrolls', id);
-                
-                // Clean the updates data to remove undefined values before sending to Firestore
-                const cleanedUpdates = JSON.parse(JSON.stringify({
-                    ...updates,
-                    updatedAt: serverTimestamp()
-                }));
-                
-                await updateDoc(docRef, cleanedUpdates);
-            } catch (error) {
-                console.error("Error updating payroll:", error);
-                // Revert local state on error - would need original state, simplified for now
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.updatePayroll({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id, updates);
     },
     deletePayroll: async (id) => {
-        // Store for potential rollback
-        const payrollToDelete = get().payrolls.find(p => p.id === id);
-
-        // Optimistically update local state
-        set((state) => ({
-            payrolls: state.payrolls.filter(payroll => payroll.id !== id)
-        }));
-
-        // Delete from Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                await deleteDoc(doc(db, 'payrolls', id));
-            } catch (error) {
-                console.error("Error deleting payroll:", error);
-                // Restore local state on error
-                if (payrollToDelete) {
-                    set((state) => ({ payrolls: [...state.payrolls, payrollToDelete] }));
-                }
-                throw error;
-            }
-        }
+        const actions = await loadHrAdminActions();
+        return actions.deletePayroll({ set, get, hasAdminAccessClaims, hasStaffAccessClaims }, id);
     },
     processPayroll: (id) => set((state) => ({
         payrolls: state.payrolls.map(payroll => 
@@ -5020,206 +3960,38 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // Pre-Order Actions
     createPreOrder: async (preOrder) => {
-        const id = `PO-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        const newPreOrder = {
-            ...preOrder,
-            id,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-            status: 'pending' as const,
-            paymentHistory: []
-        };
-
-        // Optimistically update local state
-        set((state) => ({ preOrders: [...state.preOrders, newPreOrder] }));
-
-        // Ensure the user's authentication token is fresh to have latest custom claims
-        if (auth.currentUser) {
-            try {
-                await auth.currentUser.getIdToken(true); // Force refresh token to get latest claims
-                console.log('Authentication token refreshed with latest claims before creating pre-order');
-            } catch (refreshError) {
-                console.error('Error refreshing auth token before creating pre-order:', refreshError);
-            }
-            
-            // Check if the user has the required staff permissions (according to rules, staff can create pre-orders)
-            const tokenResult = await auth.currentUser.getIdTokenResult();
-            const hasStaffPermissions = tokenResult.claims.staff === true || tokenResult.claims.admin === true || tokenResult.claims.manager === true;
-            
-            if (!hasStaffPermissions) {
-                throw new Error('Insufficient permissions to create pre-orders. User must have staff, manager, or admin role.');
-            }
-        } else {
-            throw new Error('User not authenticated. Please log in first.');
-        }
-        
-        // Save to Firestore
-        if (db && typeof db.collection === 'function') {
-            try {
-                // Clean the preOrder data to remove undefined values before sending to Firestore
-                const cleanedPreOrder = JSON.parse(JSON.stringify({
-                    ...preOrder,
-                    id,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp(),
-                    status: 'pending',
-                    paymentHistory: []
-                }));
-                
-                await addDoc(collection(db, 'preOrders'), cleanedPreOrder);
-            } catch (error) {
-                console.error("Error creating pre-order:", error);
-                // Revert local state on error
-                set((state) => ({ preOrders: state.preOrders.filter(po => po.id !== id) }));
-                throw error;
-            }
-        }
-
-        // Log for audit
-        get().addHistoryLog({
-            user: get().currentUser?.name || 'System',
-            action: 'created',
-            details: `Pre-order ${id} created for ${preOrder.customerName}`
-        });
+        const actions = await loadPreOrderActions();
+        return actions.createPreOrder({ set, get, hasStaffAccessClaims }, preOrder);
     },
     
     updatePreOrder: async (id, updates) => {
-        // Optimistically update local state
-        set((state) => ({
-            preOrders: state.preOrders.map(po =>
-                po.id === id ? { ...po, ...updates, updatedAt: new Date() } : po
-            )
-        }));
-
-        // Update in Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                const docRef = doc(db, 'preOrders', id);
-                
-                // Clean the updates data to remove undefined values before sending to Firestore
-                const cleanedUpdates = JSON.parse(JSON.stringify({
-                    ...updates,
-                    updatedAt: serverTimestamp()
-                }));
-                
-                await updateDoc(docRef, cleanedUpdates);
-            } catch (error) {
-                console.error("Error updating pre-order:", error);
-                // Revert local state on error - would need original state, simplified for now
-                throw error;
-            }
-        }
+        const actions = await loadPreOrderActions();
+        return actions.updatePreOrder({ set, get, hasStaffAccessClaims }, id, updates);
     },
     
     deletePreOrder: async (id) => {
-        // Store for potential rollback
-        const preOrderToDelete = get().preOrders.find(po => po.id === id);
-
-        // Optimistically update local state
-        set((state) => ({
-            preOrders: state.preOrders.filter(po => po.id !== id)
-        }));
-
-        // Delete from Firestore
-        if (db && typeof db.doc === 'function') {
-            try {
-                await deleteDoc(doc(db, 'preOrders', id));
-            } catch (error) {
-                console.error("Error deleting pre-order:", error);
-                // Restore local state on error
-                if (preOrderToDelete) {
-                    set((state) => ({ preOrders: [...state.preOrders, preOrderToDelete] }));
-                }
-                throw error;
-            }
-        }
+        const actions = await loadPreOrderActions();
+        return actions.deletePreOrder({ set, get, hasStaffAccessClaims }, id);
     },
-    
+
     addPreOrderPayment: async (preOrderId, payment) => {
-        const newPayment = {
-            ...payment,
-            id: `PAY-${Date.now()}`,
-            status: 'completed' as const
-        };
-        
-        set((state) => ({
-            preOrders: state.preOrders.map(po => {
-                if (po.id === preOrderId) {
-                    const depositPaid = po.depositPaid + newPayment.amount;
-                    const remainingBalance = po.totalAmount - depositPaid;
-                    const newStatus = depositPaid >= po.totalAmount ? 'paid' : 'partial_paid';
-                    
-                    return {
-                        ...po,
-                        depositPaid,
-                        remainingBalance,
-                        status: newStatus as any,
-                        paymentHistory: [...po.paymentHistory, newPayment],
-                        updatedAt: new Date()
-                    };
-                }
-                return po;
-            })
-        }));
+        const actions = await loadPreOrderActions();
+        return actions.addPreOrderPayment({ set, get, hasStaffAccessClaims }, preOrderId, payment);
     },
     
     fulfillPreOrder: async (preOrderId, fulfillmentStatus, trackingNumber) => {
-        set((state) => ({
-            preOrders: state.preOrders.map(po =>
-                po.id === preOrderId
-                    ? {
-                        ...po,
-                        status: 'fulfilled',
-                        fulfillmentStatus,
-                        actualDeliveryDate: new Date(),
-                        trackingNumber,
-                        updatedAt: new Date()
-                    }
-                    : po
-            )
-        }));
-        
-        // Add notification
-        get().addNotification({
-            type: 'success',
-            title: 'Pre-Order Fulfilled',
-            message: `Pre-order ${preOrderId} has been fulfilled`,
-            moduleId: 'preorder'
-        });
+        const actions = await loadPreOrderFulfillment();
+        return actions.fulfillPreOrder({ set, get }, preOrderId, fulfillmentStatus, trackingNumber);
     },
     
     cancelPreOrder: async (preOrderId, reason, refundDeposit) => {
-        set((state) => ({
-            preOrders: state.preOrders.map(po =>
-                po.id === preOrderId
-                    ? {
-                        ...po,
-                        status: 'cancelled',
-                        cancelledAt: new Date(),
-                        cancelReason: reason,
-                        updatedAt: new Date()
-                    }
-                    : po
-            )
-        }));
-        
-        // Add notification
-        get().addNotification({
-            type: 'warning',
-            title: 'Pre-Order Cancelled',
-            message: `Pre-order ${preOrderId} has been cancelled`,
-            moduleId: 'preorder'
-        });
+        const actions = await loadPreOrderActions();
+        return actions.cancelPreOrder({ set, get, hasStaffAccessClaims }, preOrderId, reason, refundDeposit);
     },
     
     notifyPreOrderCustomer: async (preOrderId, subject, message) => {
-        // In real implementation, send email via backend
-        get().addNotification({
-            type: 'info',
-            title: subject,
-            message: message,
-            moduleId: 'preorder'
-        });
+        const actions = await loadPreOrderActions();
+        return actions.notifyPreOrderCustomer({ set, get, hasStaffAccessClaims }, preOrderId, subject, message);
     },
     
     updateSubscriptionPayment: (id, updates) => set((state) => ({
@@ -5230,11 +4002,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
     
     // Subscribe to public products from the publicProducts collection
     subscribeToPublicProducts: (callback) => {
-        // Use the imported service function
-        
-        return importSubscribeToPublicProducts(
+        return subscribeToPublicProductsService(
             (publicProducts) => {
-                // Filter to only include public-facing fields
                 const filteredProducts = publicProducts.map(product => ({
                     id: product.id,
                     name: product.name,
@@ -5257,7 +4026,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                     isNewlyAdded: product.isNewlyAdded,
                     live: product.live
                 }));
-                
+
                 callback(filteredProducts);
             },
             (error) => {

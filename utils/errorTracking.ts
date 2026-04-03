@@ -111,9 +111,9 @@ export const setupGlobalErrorHandlers = () => {
     
     // Check if this is a dynamic import failure
     if (event.message && (event.message.includes('Failed to fetch dynamically imported module') || event.message.includes('Import assertion type'))) {
-      // This is a dynamic import failure, which is often related to network/development server issues
-      // We'll log it but won't treat it as a critical application error
-      console.warn('Dynamic import failed (likely development server issue):', event.message);
+      // This is usually a stale chunk hash after deploy or a transient network issue.
+      // The bootstrap now attempts a one-time self-recovery, so we avoid double-reporting it here.
+      console.warn('Dynamic import failed (stale chunk or transient network issue):', event.message);
       return; // Don't log dynamic import failures as critical errors
     }
     

@@ -1,9 +1,19 @@
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { Suspense, useState, useMemo, useEffect } from 'react';
 import type { AppStore, SaleTransaction, ShopeeOrder, LazadaOrder, FulfillmentStatus } from '../types';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import { Icon } from './icons';
 import { getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import Invoice from './Invoice';
+import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
+import UniversalLoader from './UniversalLoader';
+
+const FinancialChart = React.lazy(() => import('./FinancialChart'));
+
+const ChartFallback = () => (
+    <div className="flex h-72 items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/30">
+        <UniversalLoader size="md" label={null} />
+    </div>
+);
 
 interface UnifiedOrder {
     id: string;
@@ -38,6 +48,7 @@ const Track: React.FC<{ store: AppStore }> = ({ store }) => {
     }, [sales]);
     const [view, setView] = useState<'dashboard' | 'kanban' | 'list' | 'processing'>('dashboard');
     const [editingOrder, setEditingOrder] = useState<UnifiedOrder | null>(null);
+    const [viewingInvoice, setViewingInvoice] = useState<SaleTransaction | null>(null);
     const [syncing, setSyncing] = useState(false);
     const [lastSyncTime, setLastSyncTime] = useState<Record<string, Date>>({});
     const [syncStatus, setSyncStatus] = useState<Record<string, { success: boolean; message: string }>>({});
@@ -168,7 +179,7 @@ const Track: React.FC<{ store: AppStore }> = ({ store }) => {
                 
                 <div className="flex flex-wrap items-center gap-3">
                     <button onClick={handleManualSync} disabled={syncing} className="btn btn-secondary btn-sm flex items-center gap-2 hover:text-indigo-600 disabled:opacity-50">
-                        <RefreshIcon className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} /> {syncing ? 'Syncing...' : 'Sync External'}
+                        {syncing ? <UniversalLoader size="xs" centered={false} label={null} className="shrink-0" /> : <RefreshIcon className="h-4 w-4" />} {syncing ? 'Syncing...' : 'Sync External'}
                     </button>
                     {Object.entries(lastSyncTime).length > 0 && (
                         <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -201,7 +212,7 @@ const Track: React.FC<{ store: AppStore }> = ({ store }) => {
             <div className="animate-fade-in">
                 {view === 'dashboard' && <TrackDashboard orders={unifiedOrders} />}
                 {view === 'kanban' && <TrackKanban orders={unifiedOrders} onUpdateStatus={updateSaleFulfillment} onEdit={handleEditOrder} />}
-                {view === 'list' && <TrackList orders={unifiedOrders} currency={getCurrencyConfigFromSettings(appSettings).symbol} onEdit={handleEditOrder} />}
+                {view === 'list' && <TrackList orders={unifiedOrders} sales={sales} currency={getCurrencyConfigFromSettings(appSettings).symbol} onEdit={handleEditOrder} onViewInvoice={setViewingInvoice} />}
                 {view === 'processing' && <TrackProcessing orders={unifiedOrders} store={store} currency={getCurrencyConfigFromSettings(appSettings).symbol} />}
             </div>
 
@@ -215,6 +226,19 @@ const Track: React.FC<{ store: AppStore }> = ({ store }) => {
                         setEditingOrder(null);
                     }} 
                 />
+            )}
+            {viewingInvoice && (
+                <div className="fixed inset-0 bg-black bg-opacity-60 flex justify-center items-center z-50 p-4">
+                    <div className={`bg-white dark:bg-slate-800 rounded-lg shadow-xl w-full flex flex-col ${store.appSettings.pos.receiptPaperSize === 'A4' ? 'max-w-5xl h-[95vh]' : 'max-w-2xl h-[90vh]'}`}>
+                        <div id="invoice-content" className="flex-1 overflow-y-auto p-4 sm:p-8 bg-white dark:bg-white">
+                            <Invoice transaction={viewingInvoice} companyInfo={store.companyInfo} store={store} />
+                        </div>
+                        <div className="p-4 bg-slate-50 dark:bg-slate-700/50 flex justify-end space-x-2 print:hidden border-t dark:border-slate-700 shrink-0">
+                            <button onClick={() => window.print()} className="btn btn-primary">Print</button>
+                            <button onClick={() => setViewingInvoice(null)} className="btn btn-secondary">Close</button>
+                        </div>
+                    </div>
+                </div>
             )}
         </div>
     );
@@ -304,15 +328,20 @@ const TrackDashboard: React.FC<{ orders: UnifiedOrder[] }> = ({ orders }) => {
                 <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
                     <h2 className="text-lg font-bold mb-6 text-slate-800 dark:text-white">Orders by Channel</h2>
                     <div className="h-72">
-                        <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={channelData} layout="vertical" margin={{ left: 10 }}>
-                                <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} stroke="rgba(128,128,128,0.1)" />
-                                <XAxis type="number" hide />
-                                <YAxis dataKey="name" type="category" width={100} tick={{fill: '#94a3b8', fontSize: 12}} axisLine={false} tickLine={false} />
-                                <Tooltip cursor={{fill: 'transparent'}} contentStyle={{borderRadius: '8px', border: 'none', backgroundColor: '#1e293b', color: '#fff'}} />
-                                <Bar dataKey="value" fill="#6366f1" radius={[0, 4, 4, 0]} barSize={24} />
-                            </BarChart>
-                        </ResponsiveContainer>
+                        <Suspense fallback={<ChartFallback />}>
+                            <FinancialChart
+                                type="bar"
+                                data={channelData}
+                                layout="vertical"
+                                bars={[{ dataKey: 'value', name: 'Orders', fill: '#6366f1' }]}
+                                xType="number"
+                                yType="category"
+                                yDataKey="name"
+                                yWidth={100}
+                                margin={{ left: 10 }}
+                                height={288}
+                            />
+                        </Suspense>
                     </div>
                 </div>
 
@@ -320,25 +349,19 @@ const TrackDashboard: React.FC<{ orders: UnifiedOrder[] }> = ({ orders }) => {
                 <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
                     <h2 className="text-lg font-bold mb-6 text-slate-800 dark:text-white">Status Breakdown</h2>
                     <div className="h-72">
-                        <ResponsiveContainer width="100%" height="100%">
-                            <PieChart>
-                                <Pie 
-                                    data={statusData} 
-                                    cx="50%" 
-                                    cy="50%" 
-                                    innerRadius={60} 
-                                    outerRadius={90} 
-                                    paddingAngle={5} 
-                                    dataKey="value"
-                                >
-                                    {statusData.map((entry, index) => (
-                                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} strokeWidth={0} />
-                                    ))}
-                                </Pie>
-                                <Tooltip contentStyle={{borderRadius: '8px', border: 'none', backgroundColor: '#1e293b', color: '#fff'}} />
-                                <Legend verticalAlign="bottom" iconType="circle" wrapperStyle={{ fontSize: '12px', paddingTop: '20px' }} />
-                            </PieChart>
-                        </ResponsiveContainer>
+                        <Suspense fallback={<ChartFallback />}>
+                            <FinancialChart
+                                type="pie"
+                                data={statusData}
+                                dataKey="value"
+                                nameKey="name"
+                                colors={COLORS}
+                                innerRadius={60}
+                                outerRadius={90}
+                                paddingAngle={5}
+                                height={288}
+                            />
+                        </Suspense>
                     </div>
                 </div>
             </div>
@@ -447,7 +470,7 @@ const TrackKanban: React.FC<{ orders: UnifiedOrder[], onUpdateStatus: (id: strin
     );
 };
 
-const TrackList: React.FC<{ orders: UnifiedOrder[], currency: string, onEdit: (order: UnifiedOrder) => void }> = ({ orders, currency, onEdit }) => {
+const TrackList: React.FC<{ orders: UnifiedOrder[], sales: SaleTransaction[], currency: string, onEdit: (order: UnifiedOrder) => void, onViewInvoice: (sale: SaleTransaction) => void }> = ({ orders, sales, currency, onEdit, onViewInvoice }) => {
     const [searchTerm, setSearchTerm] = useState('');
     const [statusFilter, setStatusFilter] = useState('All');
     const [channelFilter, setChannelFilter] = useState('All');
@@ -479,55 +502,56 @@ const TrackList: React.FC<{ orders: UnifiedOrder[], currency: string, onEdit: (o
         setStartDate('');
         setEndDate('');
     }
+    const activeFilterCount =
+        (searchTerm.trim() ? 1 : 0) +
+        (statusFilter !== 'All' ? 1 : 0) +
+        (channelFilter !== 'All' ? 1 : 0) +
+        (startDate ? 1 : 0) +
+        (endDate ? 1 : 0);
 
     return (
         <div className="space-y-4">
-            <div className="bg-white dark:bg-slate-800 p-5 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
-                <div className="flex justify-between items-center mb-4 border-b border-slate-100 dark:border-slate-700 pb-2">
-                    <h2 className="text-sm font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">Filter Orders</h2>
-                    <button onClick={clearFilters} className="text-xs text-indigo-600 hover:underline">Reset Filters</button>
-                </div>
-
-                <div className="flex flex-col gap-4">
-                    {/* Search Row */}
-                    <div className="w-full">
-                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Search</label>
-                        <input 
-                            type="text" 
-                            placeholder="Order ID or Customer..." 
-                            value={searchTerm} 
-                            onChange={e => setSearchTerm(e.target.value)} 
-                            className="input-field mt-1 w-full"
+            <CompactFilterBar
+                title="Filter Orders"
+                subtitle="Use the same compact filter pattern for order search, fulfillment state, channel, and date window."
+                onReset={clearFilters}
+                resetLabel="Reset Filters"
+                activeFilterCount={activeFilterCount}
+                summary={(
+                    <div className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600 dark:bg-slate-900/70 dark:text-slate-300">
+                        {filteredOrders.length} results
+                    </div>
+                )}
+            >
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
+                    <CompactFilterField label="Search" className="lg:col-span-2">
+                        <CompactFilterInput
+                            type="text"
+                            placeholder="Order ID or Customer..."
+                            value={searchTerm}
+                            onChange={e => setSearchTerm(e.target.value)}
                         />
-                    </div>
-
-                    {/* Filters Grid */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Status</label>
-                            <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="input-field w-full">
-                                <option value="All">All Statuses</option>
-                                {['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Returned'].map(s => <option key={s} value={s}>{s}</option>)}
-                            </select>
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Channel</label>
-                            <select value={channelFilter} onChange={e => setChannelFilter(e.target.value)} className="input-field w-full">
-                                <option value="All">All Channels</option>
-                                {Array.from(new Set(orders.map(o => o.channel))).map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">From Date</label>
-                            <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="input-field w-full" />
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">To Date</label>
-                            <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="input-field w-full" />
-                        </div>
-                    </div>
+                    </CompactFilterField>
+                    <CompactFilterField label="Status">
+                        <CompactFilterSelect value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+                            <option value="All">All Statuses</option>
+                            {['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Returned'].map(s => <option key={s} value={s}>{s}</option>)}
+                        </CompactFilterSelect>
+                    </CompactFilterField>
+                    <CompactFilterField label="Channel">
+                        <CompactFilterSelect value={channelFilter} onChange={e => setChannelFilter(e.target.value)}>
+                            <option value="All">All Channels</option>
+                            {Array.from(new Set(orders.map(o => o.channel))).map(c => <option key={c} value={c}>{c}</option>)}
+                        </CompactFilterSelect>
+                    </CompactFilterField>
+                    <CompactFilterField label="From Date">
+                        <CompactFilterInput type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
+                    </CompactFilterField>
+                    <CompactFilterField label="To Date">
+                        <CompactFilterInput type="date" value={endDate} onChange={e => setEndDate(e.target.value)} />
+                    </CompactFilterField>
                 </div>
-            </div>
+            </CompactFilterBar>
 
             <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
                 <div className="overflow-x-auto">
@@ -546,7 +570,10 @@ const TrackList: React.FC<{ orders: UnifiedOrder[], currency: string, onEdit: (o
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
-                            {filteredOrders.map(order => (
+                            {filteredOrders.map(order => {
+                                const internalSale = order.source === 'Internal' ? order.originalOrder as SaleTransaction : undefined;
+                                const originalSale = internalSale?.originalSaleId ? sales.find(sale => sale.id === internalSale.originalSaleId) : undefined;
+                                return (
                                 <tr key={order.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
                                     <td className="p-4 font-mono text-xs font-medium text-slate-700 dark:text-slate-300">{order.id}</td>
                                     <td className="p-4 text-slate-500 whitespace-nowrap">{order.date.toLocaleDateString()}</td>
@@ -579,13 +606,18 @@ const TrackList: React.FC<{ orders: UnifiedOrder[], currency: string, onEdit: (o
                                     </td>
                                     <td className="p-4 text-right">
                                         {order.source === 'Internal' ? (
-                                            <button onClick={() => onEdit(order)} className="btn btn-ghost btn-sm text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-900/20">Edit</button>
+                                            <div className="flex justify-end gap-2">
+                                                <button onClick={() => onViewInvoice(internalSale!)} className="btn btn-secondary btn-sm">View</button>
+                                                {originalSale && <button onClick={() => onViewInvoice(originalSale)} className="btn btn-ghost btn-sm text-indigo-600">Original</button>}
+                                                <button onClick={() => onEdit(order)} className="btn btn-ghost btn-sm text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-900/20">Edit</button>
+                                            </div>
                                         ) : (
                                             <span className="text-xs text-slate-400 italic">Synced</span>
                                         )}
                                     </td>
                                 </tr>
-                            ))}
+                                );
+                            })}
                             {filteredOrders.length === 0 && <tr><td colSpan={9} className="p-8 text-center text-slate-500">No orders found matching filters.</td></tr>}
                         </tbody>
                     </table>

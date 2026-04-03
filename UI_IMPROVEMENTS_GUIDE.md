@@ -19,6 +19,7 @@ We've installed several packages to enhance the UI/UX:
 ## Implemented Improvements
 
 ### 1. Enhanced Dashboard Component
+- Applied the UI/UX improvements directly to `Dashboard.tsx` instead of introducing a separate dashboard route
 - Added smooth animations with Framer Motion
 - Implemented skeleton loading states
 - Added toast notifications for user feedback
@@ -68,7 +69,7 @@ We've installed several packages to enhance the UI/UX:
 - Implement code splitting for routes
 - Add lazy loading for images
 - Optimize bundle size with `webpack-bundle-analyzer`
-- Implement memoization for expensive calculations
+- Implement memoization for expensive calculations where profiling shows value
 
 ### 4. Accessibility Enhancements
 - Add keyboard navigation support

@@ -1,9 +1,25 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import type { AppStore, Product, ProductVariant, Marketplace } from '../types';
-import { getEnabledMarketplaces, ensureMarketplacesExist } from '../services/firestore';
+import { getEnabledMarketplaces, ensureMarketplacesExist } from '../services/firestore/marketplace.service';
+
+const getMarketplaceButtonStyle = (marketplace: Marketplace, active: boolean): React.CSSProperties => {
+    if (!marketplace.color) {
+        return {};
+    }
+
+    return active
+        ? {
+            color: marketplace.color,
+            boxShadow: `inset 0 0 0 1px ${marketplace.color}33`
+        }
+        : {
+            color: marketplace.color
+        };
+};
 
 const StockControl: React.FC<{ store: AppStore }> = ({ store }) => {
-    const { products, appSettings, updateProduct } = store;
+    const { currentUser, products, appSettings, updateProduct } = store;
+    const canAccessStockControl = currentUser?.role === 'super-admin' || currentUser?.role === 'admin';
     
     // State to hold marketplaces from Firestore
     const [marketplaces, setMarketplaces] = useState<Marketplace[]>([]);
@@ -53,6 +69,31 @@ const StockControl: React.FC<{ store: AppStore }> = ({ store }) => {
         return enabledMarketplaces.length > 0 ? enabledMarketplaces[0]?.key || '' : '';
     });
 
+    useEffect(() => {
+        if (enabledMarketplaces.length === 0) {
+            if (view !== '') {
+                setView('');
+            }
+            return;
+        }
+
+        const hasSelectedMarketplace = enabledMarketplaces.some((marketplace) => marketplace.key === view);
+        if (!hasSelectedMarketplace) {
+            setView(enabledMarketplaces[0].key);
+        }
+    }, [enabledMarketplaces, view]);
+
+    if (!canAccessStockControl) {
+        return (
+            <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 p-12 text-center">
+                <h3 className="text-lg font-medium text-slate-900 dark:text-white mb-2">Access Restricted</h3>
+                <p className="text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                    Stock control and marketplace sync operations are limited to admin and super-admin accounts.
+                </p>
+            </div>
+        );
+    }
+
     return (
         <div className="space-y-6">
             <div className="flex flex-col justify-between items-start gap-4">
@@ -64,9 +105,10 @@ const StockControl: React.FC<{ store: AppStore }> = ({ store }) => {
                                 onClick={() => setView(marketplace.key)} 
                                 className={`px-3 py-2 text-sm font-semibold rounded-lg transition-all duration-200 whitespace-nowrap mr-2 ${
                                     view === marketplace.key 
-                                    ? `bg-white dark:bg-slate-700 shadow-sm ring-1 ring-black/5 ${marketplace.color.replace('#', 'text-')}` 
-                                    : `text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 ${marketplace.color.replace('#', 'hover:text-')}`
+                                    ? 'bg-white dark:bg-slate-700 shadow-sm ring-1 ring-black/5'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-700/50'
                                 }`}
+                                style={getMarketplaceButtonStyle(marketplace, view === marketplace.key)}
                             >
                                {marketplace.label}
                             </button>

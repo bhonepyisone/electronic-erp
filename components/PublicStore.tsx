@@ -1,16 +1,17 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { AppStore, Product, SocialLink } from '../types';
+import { onAuthStateChanged } from 'firebase/auth';
+import type { AppSettings, Branch, CompanyInfo, Product, SocialLink, UserRole } from '../types';
 import { useCustomAlerts } from '../hooks/useCustomAlerts';
-import * as FaIcons from 'react-icons/fa';
-import * as SiIcons from 'react-icons/si';
-import * as MdIcons from 'react-icons/md';
-import * as BiIcons from 'react-icons/bi';
-import * as HiIcons from 'react-icons/hi';
-import * as IoIcons from 'react-icons/io5';
-import { getFunctions, httpsCallable } from 'firebase/functions';
 import { auth } from '../firebase';
+import { CompactFilterField, CompactFilterSelect } from './CompactFilterBar';
+import InventoryCatalogFilters, { matchesSalesTypeFilter } from './inventory/InventoryCatalogFilters';
+import { Icon } from './icons';
+import PublicCatalogLoader from './PublicCatalogLoader';
+import { fetchPublicConfigOnce, subscribeToPublicConfig } from '../services/firestore/public-config.service';
+import { usePublicCatalogProducts } from '../hooks/usePublicCatalogProducts';
+import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 
 // Launch button styles
 const launchButtonStyles = `
@@ -48,14 +49,129 @@ const launchButtonStyles = `
   }
 `;
 
-const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store, onExit }) => {
+const DEFAULT_PUBLIC_COMPANY_INFO: CompanyInfo = {
+    name: 'My Company',
+    address: '',
+    phone: '',
+    email: '',
+    website: '',
+    logo: '',
+    socials: {},
+    socialLinks: [],
+};
+const DEFAULT_PUBLIC_APP_SETTINGS = {
+    financials: {
+        baseCurrency: 'USD',
+        currencySymbol: '$',
+        currency: {
+            code: 'USD',
+            symbol: '$',
+            position: 'prefix',
+            decimalPlaces: 2,
+            thousandSeparator: ',',
+            decimalSeparator: '.',
+        },
+    },
+    pubStore: {
+        floatingChat: {
+            enabled: false,
+            chats: [],
+            position: 'bottom-right',
+        },
+    },
+} as AppSettings;
+const DEFAULT_PUBLIC_BRANCHES: Branch[] = [{ id: 'MAIN', name: 'Main Store', address: 'HQ' }];
+
+const mergePublicAppSettings = (incoming?: Partial<AppSettings>): AppSettings => ({
+    ...DEFAULT_PUBLIC_APP_SETTINGS,
+    ...(incoming || {}),
+    financials: {
+        ...DEFAULT_PUBLIC_APP_SETTINGS.financials,
+        ...(incoming?.financials || {}),
+        currency: {
+            ...DEFAULT_PUBLIC_APP_SETTINGS.financials.currency,
+            ...(incoming?.financials?.currency || {}),
+        },
+    },
+    pubStore: {
+        ...DEFAULT_PUBLIC_APP_SETTINGS.pubStore,
+        ...(incoming?.pubStore || {}),
+        floatingChat: {
+            ...DEFAULT_PUBLIC_APP_SETTINGS.pubStore.floatingChat,
+            ...(incoming?.pubStore?.floatingChat || {}),
+        },
+    },
+}) as AppSettings;
+
+const PublicStore: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     const navigate = useNavigate();
-    const { companyInfo, currentUser, currentBranch, branches } = store;
-    
+    const [companyInfo, setCompanyInfo] = useState<CompanyInfo>(DEFAULT_PUBLIC_COMPANY_INFO);
+    const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_PUBLIC_APP_SETTINGS);
+    const [branches, setBranches] = useState<Branch[]>(DEFAULT_PUBLIC_BRANCHES);
+    const [currentUserRole, setCurrentUserRole] = useState<UserRole | null>(null);
+    const currentUser = currentUserRole ? { role: currentUserRole } : null;
+    const currencyConfig = getCurrencyConfigFromSettings(appSettings);
+    const formatMoney = (amount: number) => formatCurrency(amount, currencyConfig);
+
+    useEffect(() => {
+        const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+            if (!firebaseUser) {
+                setCurrentUserRole(null);
+                return;
+            }
+
+            try {
+                const token = await firebaseUser.getIdTokenResult();
+                setCurrentUserRole((token.claims.role as UserRole | undefined) || null);
+            } catch (error) {
+                console.error('PublicStore: failed to resolve auth role', error);
+                setCurrentUserRole(null);
+            }
+        });
+
+        return () => {
+            unsubscribe();
+        };
+    }, []);
+
+    useEffect(() => {
+        let hasLiveConfig = false;
+
+        void fetchPublicConfigOnce()
+            .then((config) => {
+                if (hasLiveConfig) {
+                    return;
+                }
+
+                setCompanyInfo(config.companyInfo || DEFAULT_PUBLIC_COMPANY_INFO);
+                setAppSettings(mergePublicAppSettings(config.appSettings));
+                setBranches(config.branches?.length ? config.branches : DEFAULT_PUBLIC_BRANCHES);
+            })
+            .catch((error) => {
+                console.error('PublicStore: failed to fetch public config', error);
+            });
+
+        const unsubscribe = subscribeToPublicConfig(
+            (config) => {
+                hasLiveConfig = true;
+                setCompanyInfo(config.companyInfo || DEFAULT_PUBLIC_COMPANY_INFO);
+                setAppSettings(mergePublicAppSettings(config.appSettings));
+                setBranches(config.branches?.length ? config.branches : DEFAULT_PUBLIC_BRANCHES);
+            },
+            (error) => {
+                console.error('PublicStore: failed to subscribe to public config', error);
+            }
+        );
+
+        return () => {
+            unsubscribe();
+        };
+    }, []);
+
     // Override native alert/confirm/prompt with custom modals
     useCustomAlerts();
     
-    const activeBranch = branches.find(b => b.id === currentBranch) || branches[0];
+    const activeBranch = branches.find(b => b.id === 'MAIN') || branches[0];
     const branchSocialLinks = activeBranch?.socialLinks || companyInfo.socialLinks || [];
     
     // Inject launch button styles
@@ -70,16 +186,14 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
         };
     }, []);
     
-    // Fetch public products separately from the publicProducts collection
-    const [publicProducts, setPublicProducts] = useState<Product[]>([]);
-    const [productsLoaded, setProductsLoaded] = useState(false);
+    const { publicProducts, productsLoaded, loadingTimeout } = usePublicCatalogProducts();
     
     const [scrolled, setScrolled] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
-    const [pricingMode, setPricingMode] = useState<'Retail' | 'Wholesale'>('Retail');
     const [categoryFilter, setCategoryFilter] = useState('All');
     const [brandFilter, setBrandFilter] = useState('All');
     const [stockFilter, setStockFilter] = useState('All');
+    const [salesTypeFilter, setSalesTypeFilter] = useState('all');
     const [minPrice, setMinPrice] = useState<string>('');
     const [maxPrice, setMaxPrice] = useState<string>('');
     const [sortConfig, setSortConfig] = useState<{ key: string, direction: 'asc' | 'desc' }>({ key: 'name', direction: 'asc' });
@@ -90,7 +204,7 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
     
     // Handle add to cart
     const handleAddToCart = async (product: Product) => {
-        if (!currentUser || currentUser.role !== 'customer') {
+        if (!auth.currentUser || currentUserRole !== 'customer') {
             navigate('/login');
             return;
         }
@@ -98,9 +212,10 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
         const firstVariant = product.variants && product.variants.length > 0 ? product.variants[0] : null;
         if (!firstVariant) return;
 
-        const price = pricingMode === 'Retail' ? firstVariant.salePrice : firstVariant.wholesalePrice;
+        const price = firstVariant.salePrice;
 
         try {
+            const { getFunctions, httpsCallable } = await import('firebase/functions');
             const functions = getFunctions();
             functions.region = 'us-central1';
             const addToCustomerCart = httpsCallable(functions, 'addToCustomerCart');
@@ -121,29 +236,6 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
         }
     };
     
-    // Loading state is handled by the new publicProducts state
-    const [loadingTimeout, setLoadingTimeout] = useState(false);
-    
-    useEffect(() => {
-        if (store.products.length > 0) {
-            setProductsLoaded(true);
-        }
-         
-    }, [store.products.length]);
-    
-    // Set a timeout to avoid infinite loading
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            if (!productsLoaded && store.products.length === 0) {
-                setLoadingTimeout(true);
-                console.log('PublicStore: Loading timeout reached, showing available products or empty state');
-            }
-        }, 10000); // 10 seconds timeout
-        
-        return () => clearTimeout(timer);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [productsLoaded]);
-    
     useEffect(() => {
         const handleScroll = () => setScrolled(window.scrollY > 20);
         window.addEventListener('scroll', handleScroll);
@@ -158,7 +250,9 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
         }
     };
     
-    const productCategories = ['All Categories', ...store.productCategories];
+    const productCategories = Array.from(
+        new Set(publicProducts.map((product) => product.category).filter(Boolean))
+    ).sort((left, right) => left.localeCompare(right));
     const brands = ['All', ...Array.from(new Set(publicProducts.map(p => p.brand))).filter(Boolean)];
     
     // Only apply filtering if products are loaded
@@ -171,7 +265,7 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
         
         // Safely access variants array and its first element
         const firstVariant = p.variants && p.variants.length > 0 ? p.variants[0] : null;
-        const price = pricingMode === 'Retail' ? firstVariant?.salePrice : firstVariant?.wholesalePrice;
+        const price = firstVariant?.salePrice;
         const matchesMinPrice = minPrice === '' || (price || 0) >= parseFloat(minPrice);
         const matchesMaxPrice = maxPrice === '' || (price || 0) <= parseFloat(maxPrice);
         
@@ -179,16 +273,36 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
         const totalStock = p.variants ? p.variants.reduce((acc, v) => acc + (v.quantity || 0), 0) : 0;
         if (stockFilter === 'In Stock') matchesStock = totalStock > 0;
         if (stockFilter === 'Out of Stock') matchesStock = totalStock === 0;
+        const matchesSalesType = matchesSalesTypeFilter(p.salesType, salesTypeFilter);
         
         // Since products come from publicProducts collection, they are all live by definition
         // No need to check live status again
         
-        return matchesSearch && matchesCategory && matchesBrand && matchesMinPrice && matchesMaxPrice && matchesStock;
+        return matchesSearch && matchesCategory && matchesBrand && matchesMinPrice && matchesMaxPrice && matchesStock && matchesSalesType;
     }).sort((a, b) => {
-        // Simplified sort
-        return sortConfig.direction === 'asc'
-            ? (a.name || '').localeCompare(b.name || '')
-            : (b.name || '').localeCompare(a.name || '');
+        const getStock = (product: Product) => product.variants ? product.variants.reduce((acc, variant) => acc + (variant.quantity || 0), 0) : 0;
+        const getPrice = (product: Product) => {
+            const firstVariant = product.variants && product.variants.length > 0 ? product.variants[0] : null;
+            return firstVariant?.salePrice || 0;
+        };
+
+        let valueA: string | number = '';
+        let valueB: string | number = '';
+
+        if (sortConfig.key === 'price') {
+            valueA = getPrice(a);
+            valueB = getPrice(b);
+        } else if (sortConfig.key === 'stock') {
+            valueA = getStock(a);
+            valueB = getStock(b);
+        } else {
+            valueA = (a.name || '').toLowerCase();
+            valueB = (b.name || '').toLowerCase();
+        }
+
+        if (valueA < valueB) return sortConfig.direction === 'asc' ? -1 : 1;
+        if (valueA > valueB) return sortConfig.direction === 'asc' ? 1 : -1;
+        return 0;
     }) : [];
     
     const totalPages = Math.ceil(filteredProducts.length / itemsPerPage);
@@ -199,74 +313,40 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
         setCategoryFilter('All');
         setBrandFilter('All');
         setStockFilter('All');
+        setSalesTypeFilter('all');
         setMinPrice('');
         setMaxPrice('');
+        setSortConfig({ key: 'name', direction: 'asc' });
         setCurrentPage(1);
     };
+    const activeFilterCount =
+        (searchTerm.trim() ? 1 : 0) +
+        (categoryFilter !== 'All' ? 1 : 0) +
+        (brandFilter !== 'All' ? 1 : 0) +
+        (stockFilter !== 'All' ? 1 : 0) +
+        (salesTypeFilter !== 'all' ? 1 : 0) +
+        (minPrice !== '' ? 1 : 0) +
+        (maxPrice !== '' ? 1 : 0) +
+        ((sortConfig.key !== 'name' || sortConfig.direction !== 'asc') ? 1 : 0);
     
     // Reset to first page when filters change or when product live status changes
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchTerm, categoryFilter, brandFilter, stockFilter, minPrice, maxPrice, pricingMode, publicProducts]);
-    
-    // Log when products change to debug live status updates
-    useEffect(() => {
-        console.log('=== PUBLIC STORE DEBUG ===');
-        console.log('Products loaded status:', productsLoaded);
-        console.log('Products updated in PublicStore:', publicProducts.length);
-        console.log('Raw products data:', publicProducts.map(p => ({
-            id: p.id,
-            name: p.name,
-            live: p.live,
-            liveType: typeof p.live
-        })));
-        
-        
-        const liveProducts = publicProducts.filter(p => p.live !== false);
-        const notLiveProducts = publicProducts.filter(p => p.live === false);
-        const undefinedLiveProducts = publicProducts.filter(p => p.live === undefined);
-        
-        console.log(`Live products: ${liveProducts.length}`);
-        console.log(`Not live products: ${notLiveProducts.length}`);
-        console.log(`Undefined live products: ${undefinedLiveProducts.length}`);
-        console.log('Filtered products (should show live ones):', liveProducts.map(p => ({
-            id: p.id,
-            name: p.name,
-            live: p.live
-        })));
-        console.log('=======================');
-    }, [publicProducts, productsLoaded]);
-    
-    // Fetch public products from the publicProducts collection
-    useEffect(() => {
-        const unsubscribe = store.subscribeToPublicProducts(setPublicProducts);
-        
-        // Mark products as loaded once we receive the first batch
-        const loadHandler = setTimeout(() => {
-            setProductsLoaded(true);
-        }, 100); // Small delay to ensure the subscription is set up
-        
-        return () => {
-            clearTimeout(loadHandler);
-            unsubscribe();
-        };
-    }, [store]);
+    }, [searchTerm, categoryFilter, brandFilter, stockFilter, salesTypeFilter, minPrice, maxPrice, publicProducts]);
     
     // Show loading while waiting for products
     if (!productsLoaded && !loadingTimeout) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-                <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto"></div>
-                    <p className="mt-4 text-slate-600 dark:text-slate-400">Loading products...</p>
-                    <p className="text-sm text-slate-500 dark:text-slate-500 mt-2">If this takes too long, check your connection or refresh the page.</p>
+            <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
+                    <PublicCatalogLoader companyName={companyInfo.name} companyLogo={companyInfo.logo} />
                 </div>
             </div>
         );
     }
     
     // If timeout occurred but still no products, check if we should show empty state
-    if (!productsLoaded && loadingTimeout && store.products.length === 0) {
+    if (!productsLoaded && loadingTimeout && publicProducts.length === 0) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
                 <div className="text-center max-w-md mx-auto p-4">
@@ -286,30 +366,7 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
         );
     }
     const getIconComponent = (iconName: string) => {
-        if (!iconName || typeof iconName !== 'string') {
-            return FaIcons.FaLink;
-        }
-        const customIcons: Record<string, React.ComponentType<{ className?: string }>> = {
-            SiLazada: (props: any) => React.createElement(LazadaIcon, props),
-            SiShopee: (props: any) => React.createElement(ShopeeIcon, props),
-        };
-        if (customIcons[iconName]) {
-            return customIcons[iconName];
-        }
-        const allIcons: Record<string, React.ComponentType<{ className?: string }>> = {
-            ...FaIcons,
-            ...SiIcons,
-            ...MdIcons,
-            ...BiIcons,
-            ...HiIcons,
-            ...IoIcons,
-        };
-        const Icon = allIcons[iconName];
-        if (!Icon) {
-            console.warn(`Icon "${iconName}" not found, using fallback`);
-            return FaIcons.FaLink;
-        }
-        return Icon;
+        return ({ className }: { className?: string }) => <Icon name={iconName || 'FaLink'} className={className} />;
     };
 
     const socialPlatforms = (branchSocialLinks || [])
@@ -368,14 +425,14 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
                                     className="px-4 py-2 bg-green-600 text-white rounded-lg font-medium text-sm hover:bg-green-700 transition-colors flex items-center gap-2"
                                     onClick={() => navigate("/portal")}
                                 >
-                                    {React.createElement(FaIcons.FaUser, { className: "w-5 h-5" })}
+                                    <Icon name="FaUser" className="w-5 h-5" />
                                     My Account
                                 </button>
                                 <button 
                                     className="px-4 py-2 bg-indigo-600 text-white rounded-lg font-medium text-sm hover:bg-indigo-700 transition-colors flex items-center gap-2"
                                     onClick={() => navigate("/portal")}
                                 >
-                                    {React.createElement(FaIcons.FaShoppingCart, { className: "w-5 h-5" })}
+                                    <Icon name="FaShoppingCart" className="w-5 h-5" />
                                     Cart
                                 </button>
                             </>
@@ -385,7 +442,7 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
                                     className="launch-button"
                                     onClick={() => navigate("/login")}
                                 >
-                                    {React.createElement(FaIcons.FaSignInAlt, { className: "w-5 h-5" })}
+                                    <Icon name="FaSignInAlt" className="w-5 h-5" />
                                     <span>Sign in</span>
                                 </button>
                             </>
@@ -514,79 +571,71 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
                                 <p className="text-slate-500 dark:text-slate-400">
                                     Live stock from all branches. Updated in real-time.
                                 </p>
+                                <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                                    Public pricing reflects retail rates. For wholesale pricing and bulk order support, please contact our team directly.
+                                </p>
                             </div>
                         </div>
                     </Reveal>
 
                     {/* Advanced Filters (Unified Inventory Style) */}
                     <Reveal delay={100}>
-                        <div className="sticky top-20 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-lg p-5 rounded-2xl shadow-lg border border-slate-200 dark:border-slate-700 mb-10 transition-all duration-300">
-                            <div className="flex justify-between items-center mb-4 border-b border-slate-100 dark:border-slate-700 pb-2">
-                                <h3 className="font-bold text-slate-700 dark:text-slate-300 text-sm uppercase tracking-wider">Filter Catalog</h3>
-                                <button onClick={clearFilters} className="text-xs text-indigo-600 hover:underline">Reset Filters</button>
-                            </div>
-
-                            <div className="flex flex-col gap-4">
-                                {/* Row 1: Search */}
-                                <div className="w-full">
-                                    <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Search</label>
-                                    <input 
-                                        type="text" 
-                                        placeholder="Search Name, Brand, Model, or Specs..." 
-                                        value={searchTerm} 
-                                        onChange={e => setSearchTerm(e.target.value)} 
-                                        className="input-field w-full" 
-                                    />
-                                </div>
-
-                                {/* Row 2: Filters Grid */}
-                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4">
-                                    <div>
-                                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Category</label>
-                                        <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} className="input-field w-full">
-                                            <option value="All">All Categories</option>
-                                            {productCategories.map(c => <option key={c} value={c}>{c}</option>)}
-                                        </select>
-                                    </div>
-
-                                    <div>
-                                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Brand</label>
-                                        <select value={brandFilter} onChange={e => setBrandFilter(e.target.value)} className="input-field w-full">
-                                            {brands.map(b => <option key={b} value={b} className="capitalize">{b}</option>)}
-                                        </select>
-                                    </div>
-
-                                    <div>
-                                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Stock Status</label>
-                                        <select value={stockFilter} onChange={e => setStockFilter(e.target.value)} className="input-field w-full">
-                                            <option value="All">All</option>
-                                            <option value="In Stock">In Stock</option>
-                                            <option value="Out of Stock">Out of Stock</option>
-                                        </select>
-                                    </div>
-
-                                    <div>
-                                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Sort By</label>
-                                        <select value={`${sortConfig.key}-${sortConfig.direction}`} onChange={e => { const [key, direction] = e.target.value.split('-'); setSortConfig({ key, direction: direction as 'asc'|'desc' })}} className="input-field w-full">
-                                            <option value="name-asc">Name (A-Z)</option>
-                                            <option value="name-desc">Name (Z-A)</option>
-                                            <option value="price-asc">Price (Low-High)</option>
-                                            <option value="price-desc">Price (High-Low)</option>
-                                            <option value="stock-asc">Stock (Low-High)</option>
-                                            <option value="stock-desc">Stock (High-Low)</option>
-                                        </select>
-                                    </div>
-
-                                    <div>
-                                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Min Price</label>
-                                        <input type="number" placeholder="0" value={minPrice} onChange={e => setMinPrice(e.target.value)} className="input-field w-full" />
-                                    </div>
-                                    <div>
-                                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Max Price</label>
-                                        <input type="number" placeholder="∞" value={maxPrice} onChange={e => setMaxPrice(e.target.value)} className="input-field w-full" />
-                                    </div>
-                                </div>
-                            </div>
+                        <div className="sticky top-20 z-30 mb-10 transition-all duration-300">
+                            <InventoryCatalogFilters
+                                title="Filter Catalog"
+                                subtitle="Use the same inventory-style filter surface for search, stock, sales type, and retail price narrowing."
+                                resultCount={filteredProducts.length}
+                                resultLabel="products"
+                                onReset={clearFilters}
+                                activeFilterCount={activeFilterCount}
+                                searchTerm={searchTerm}
+                                onSearchTermChange={setSearchTerm}
+                                searchPlaceholder="Search Name, Brand, Model, or Specs..."
+                                categoryFilter={categoryFilter}
+                                onCategoryFilterChange={setCategoryFilter}
+                                categoryOptions={[
+                                    { value: 'All', label: 'All Categories' },
+                                    ...productCategories.map((category) => ({ value: category, label: category }))
+                                ]}
+                                stockFilter={stockFilter}
+                                onStockFilterChange={setStockFilter}
+                                stockOptions={[
+                                    { value: 'All', label: 'All Statuses' },
+                                    { value: 'In Stock', label: 'In Stock' },
+                                    { value: 'Out of Stock', label: 'Out of Stock' }
+                                ]}
+                                salesTypeFilter={salesTypeFilter}
+                                onSalesTypeFilterChange={setSalesTypeFilter}
+                                sortValue={`${sortConfig.key}-${sortConfig.direction}`}
+                                onSortValueChange={(value) => {
+                                    const [key, direction] = value.split('-');
+                                    setSortConfig({ key, direction: direction as 'asc' | 'desc' });
+                                }}
+                                sortOptions={[
+                                    { value: 'name-asc', label: 'Name (A-Z)' },
+                                    { value: 'name-desc', label: 'Name (Z-A)' },
+                                    { value: 'price-asc', label: 'Price (Low-High)' },
+                                    { value: 'price-desc', label: 'Price (High-Low)' },
+                                    { value: 'stock-asc', label: 'Stock (Low-High)' },
+                                    { value: 'stock-desc', label: 'Stock (High-Low)' }
+                                ]}
+                                minPrice={minPrice}
+                                onMinPriceChange={setMinPrice}
+                                maxPrice={maxPrice}
+                                onMaxPriceChange={setMaxPrice}
+                                collapsible
+                                defaultExpanded={false}
+                                className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-lg"
+                                extraFields={(
+                                    <>
+                                        <CompactFilterField label="Brand">
+                                            <CompactFilterSelect value={brandFilter} onChange={e => setBrandFilter(e.target.value)}>
+                                                {brands.map(b => <option key={b} value={b} className="capitalize">{b}</option>)}
+                                            </CompactFilterSelect>
+                                        </CompactFilterField>
+                                    </>
+                                )}
+                            />
                         </div>
                     </Reveal>
 
@@ -596,8 +645,8 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
                             <Reveal key={product.id} delay={idx * 50}>
                                 <ProductCard
                                     product={product}
-                                    pricingMode={pricingMode}
-                                    currencySymbol={store.appSettings.financials.currencySymbol}
+                                    pricingMode="Retail"
+                                    formatMoney={formatMoney}
                                     index={0}
                                     onQuickView={setQuickViewProduct}
                                     currentUser={currentUser}
@@ -662,21 +711,20 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
                     {filteredProducts.length === 0 && (
                         <div className="text-center py-24">
                             <div className="inline-block p-6 rounded-full bg-slate-100 dark:bg-slate-800 mb-4">
-                                {React.createElement(BiIcons.BiSearch, { className: "w-12 h-12 text-slate-400" })}
+                                <Icon name="search" className="w-12 h-12 text-slate-400" />
                             </div>
                             <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-2">No matches found</h3>
-                            <p className="text-slate-500 dark:text-slate-400 mb-6">Try adjusting your search or filters to find what you're looking for.</p>
-                            <button onClick={clearFilters} className="text-indigo-600 hover:text-indigo-500 font-medium">Clear all filters</button>
+                            <p className="text-slate-500 dark:text-slate-400">Try adjusting your search or filters to find what you're looking for.</p>
                         </div>
                     )}
                 </div>
             </section>
 
             {/* Floating Social Chat Button */}
-            {store.appSettings.pubStore?.floatingChat?.enabled && (
+            {appSettings.pubStore?.floatingChat?.enabled && (
                 <FloatingSocialChat 
-                    chats={store.appSettings.pubStore.floatingChat.chats.filter((c: any) => c.visible)}
-                    position={store.appSettings.pubStore.floatingChat.position || 'bottom-right'}
+                    chats={appSettings.pubStore.floatingChat.chats.filter((c: any) => c.visible)}
+                    position={appSettings.pubStore.floatingChat.position || 'bottom-right'}
                     footerRef={{ current: document.getElementById('contact') }}
                 />
             )}
@@ -697,7 +745,7 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
                                         return (
                                             <div key={branch.id}>
                                                 <div className="flex items-center gap-2 mb-1.5">
-                                                    {React.createElement(FaIcons.FaMapPin, { className: "w-3.5 h-3.5 text-indigo-400 shrink-0" })}
+                                                    <Icon name="FaMapPin" className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                                                     <span className="text-xs text-slate-400 truncate">{branch.name}</span>
                                                 </div>
                                                 {branchSocials.length > 0 && (
@@ -751,19 +799,19 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
                                 <ul className="space-y-3 text-xs text-slate-400">
                                     <li className="flex items-start gap-3 leading-relaxed">
                                         <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-indigo-400 shrink-0">
-                                            {React.createElement(FaIcons.FaMapMarkerAlt, { className: "w-4 h-4" })}
+                                            <Icon name="FaMapMarkerAlt" className="w-4 h-4" />
                                         </div>
                                         <span className="leading-relaxed">{companyInfo.address}</span>
                                     </li>
                                     <li className="flex items-center gap-3">
                                         <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-indigo-400 shrink-0">
-                                            {React.createElement(FaIcons.FaPhone, { className: "w-4 h-4" })}
+                                            <Icon name="FaPhone" className="w-4 h-4" />
                                         </div>
                                         <span>{companyInfo.phone}</span>
                                     </li>
                                     <li className="flex items-center gap-3">
                                         <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-indigo-400 shrink-0">
-                                            {React.createElement(FaIcons.FaEnvelope, { className: "w-4 h-4" })}
+                                            <Icon name="FaEnvelope" className="w-4 h-4" />
                                         </div>
                                         <span>{companyInfo.email}</span>
                                     </li>
@@ -836,7 +884,7 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
                                     />
                                 ) : (
                                     <div className="w-full h-48 md:h-full flex items-center justify-center text-slate-300">
-                                        {React.createElement(FaIcons.FaImage, { className: "w-16 h-16" })}
+                                        <Icon name="FaImage" className="w-16 h-16" />
                                     </div>
                                 )}
                             </div>
@@ -875,14 +923,13 @@ const PublicStore: React.FC<{ store: AppStore; onExit: () => void }> = ({ store,
 
                                 <div className="mb-3">
                                     <p className="text-2xl font-bold text-slate-900 dark:text-white">
-                                        {store.appSettings.financials.currencySymbol}
-                                        {(pricingMode === 'Retail' 
-                                            ? quickViewProduct.variants?.[0]?.salePrice 
-                                            : quickViewProduct.variants?.[0]?.wholesalePrice
-                                        )?.toLocaleString()}
+                                        {formatMoney(quickViewProduct.variants?.[0]?.salePrice || 0)}
                                     </p>
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                        {pricingMode} Price
+                                        Retail Price
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                        For wholesale pricing and bulk orders, please contact our team.
                                     </p>
                                 </div>
 
@@ -1065,7 +1112,7 @@ const FeatureCard: React.FC<{ icon: React.ReactNode, title: string, description:
     </div>
 );
 
-const ProductCard: React.FC<{ product: Product, pricingMode: 'Retail' | 'Wholesale', currencySymbol: string, index: number, onQuickView: (product: Product) => void, currentUser?: any, onAddToCart?: (product: Product) => void }> = ({ product, pricingMode, currencySymbol, index, onQuickView, currentUser, onAddToCart }) => {
+const ProductCard: React.FC<{ product: Product, pricingMode: 'Retail' | 'Wholesale', formatMoney: (amount: number) => string, index: number, onQuickView: (product: Product) => void, currentUser?: any, onAddToCart?: (product: Product) => void }> = ({ product, pricingMode, formatMoney, index, onQuickView, currentUser, onAddToCart }) => {
     // Safely access the first variant
     const firstVariant = product.variants && product.variants.length > 0 ? product.variants[0] : null;
     const displayPrice = pricingMode === 'Retail' ? firstVariant?.salePrice : firstVariant?.wholesalePrice;
@@ -1088,7 +1135,7 @@ const ProductCard: React.FC<{ product: Product, pricingMode: 'Retail' | 'Wholesa
                     />
                 ) : (
                     <div className="w-full h-full flex items-center justify-center text-slate-300">
-                        {React.createElement(FaIcons.FaImage, { className: "w-10 h-10" })}
+                        <Icon name="FaImage" className="w-10 h-10" />
                     </div>
                 )}
                 
@@ -1138,7 +1185,7 @@ const ProductCard: React.FC<{ product: Product, pricingMode: 'Retail' | 'Wholesa
                 
                 <div className="mt-auto pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
                     <p className="text-base font-bold text-slate-900 dark:text-white">
-                        {currencySymbol}{displayPrice?.toLocaleString()}
+                        {formatMoney(displayPrice || 0)}
                     </p>
                 </div>
             </div>
@@ -1270,23 +1317,7 @@ interface FloatingSocialChatProps {
 }
 
 const getFloatingIconComponent = (iconName: string) => {
-    if (!iconName || typeof iconName !== 'string') {
-        return FaIcons.FaComment;
-    }
-    const allIcons: Record<string, React.ComponentType<{ className?: string }>> = {
-        ...FaIcons,
-        ...SiIcons,
-        ...MdIcons,
-        ...BiIcons,
-        ...HiIcons,
-        ...IoIcons,
-    };
-    const Icon = allIcons[iconName];
-    if (!Icon) {
-        console.warn(`Floating icon "${iconName}" not found, using fallback`);
-        return FaIcons.FaComment;
-    }
-    return Icon;
+    return ({ className }: { className?: string }) => <Icon name={iconName || 'FaComment'} className={className} />;
 };
 
 const FloatingSocialChat: React.FC<FloatingSocialChatProps> = ({ chats, position, footerRef }) => {
@@ -1350,7 +1381,7 @@ const FloatingSocialChat: React.FC<FloatingSocialChatProps> = ({ chats, position
                 }}
             >
                 {isOpen ? (
-                    React.createElement(MdIcons.MdClose, { className: "w-6 h-6 text-indigo-400" })
+                    <Icon name="close" className="w-6 h-6 text-indigo-400" />
                 ) : (
                     <MessageIcon className="w-7 h-7 text-indigo-400" />
                 )}

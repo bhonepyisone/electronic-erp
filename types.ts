@@ -1,7 +1,8 @@
 
-export type ViewType = 'dashboard' | 'customDashboard' | 'inventory' | 'pos' | 'financials' | 'taxReporting' | 'crm' | 'dm' | 'task' | 'userManagement' | 'settings' | 'aftersales' | 'audit' | 'credit' | 'track' | 'public' | 'stockControl' | 'hrm' | 'chat';
+export type ViewType = 'dashboard' | 'inventory' | 'pos' | 'financials' | 'taxReporting' | 'crm' | 'dm' | 'task' | 'userManagement' | 'settings' | 'aftersales' | 'audit' | 'credit' | 'track' | 'public' | 'stockControl' | 'hrm' | 'chat';
 
-export type UserRole = 'super-admin' | 'admin' | 'business-owner' | 'staff' | 'customer';
+export type UserRole = 'super-admin' | 'admin' | 'business-owner' | 'manager' | 'staff' | 'customer';
+export type BranchScopeType = 'global' | 'branch';
 
 export type EntityType = 'product' | 'publicProduct' | 'user' | 'customer' | 'sale';
 
@@ -11,6 +12,8 @@ export interface User {
     username: string;
     email?: string; // Email field for authentication
     role: UserRole;
+    branchScopeType?: BranchScopeType;
+    branchIds?: string[];
     branchId?: string;
     password?: string;
     position?: string;
@@ -299,6 +302,7 @@ export interface BudgetActual {
 
 export interface FixedAsset {
     id: string;
+    branchId?: string;
     name: string;
     description: string;
     category: string;
@@ -323,6 +327,7 @@ export interface FixedAsset {
 export interface DepreciationEntry {
     id: string;
     assetId: string;
+    branchId?: string;
     period: string; // e.g., "2023-01"
     depreciationAmount: number;
     accumulatedDepreciation: number;
@@ -330,6 +335,23 @@ export interface DepreciationEntry {
     method: string;
     notes?: string;
     createdAt: Date;
+}
+
+export interface FinancialSnapshot {
+    id: string;
+    branchId?: string;
+    snapshotDate: Date;
+    currentAssets: number;
+    currentLiabilities: number;
+    totalAssets: number;
+    totalEquity: number;
+    accountsReceivable: number;
+    inventoryValue: number;
+    totalDebt: number;
+    interestExpense: number;
+    notes?: string;
+    createdAt: Date;
+    updatedAt: Date;
 }
 
 export interface AppSettings {
@@ -727,6 +749,7 @@ export interface ProductVariant {
     id: string;
     productId: string;
     name: string;
+    productStatus?: 'Service' | 'Ready';
     sku?: string;
     barcode?: string;
     rfidTag?: string;
@@ -798,6 +821,41 @@ export interface ProductVariant {
     individualItems?: Array<{
         id: string;  // Unique identifier for the individual item
         barcode: string;  // Specific barcode for this individual item
+        productStatus?: 'Service' | 'Ready';
+        processor?: string;
+        cores?: number;
+        ramSlot1?: string;
+        ramSlot2?: string;
+        ramSlot3?: string;
+        ramSlot4?: string;
+        storage?: string;
+        storageUpgrade?: boolean;
+        graphicsGpu?: string;
+        resolution?: string;
+        touchscreen?: boolean;
+        webcam?: boolean;
+        backlitKb?: boolean;
+        fingerprint?: boolean;
+        wifiStandard?: string;
+        portType?: string;
+        simNetwork?: string;
+        batteryCondition?: string;
+        batteryHealth?: number;
+        batteryCycles?: number;
+        designCapacity?: string;
+        fullChargeCap?: string;
+        os?: string;
+        keyboardTest?: string;
+        displayTest?: string;
+        portsTest?: string;
+        speakerTest?: string;
+        micTest?: string;
+        cameraTest?: string;
+        bodyAPhoto?: string;
+        bodyBPhoto?: string;
+        bodyCPhoto?: string;
+        bodyDPhoto?: string;
+        warranty?: string;
         serialNumber?: string;
         rfidTag?: string;
         batchNumber?: string;
@@ -807,6 +865,7 @@ export interface ProductVariant {
         saleId?: string;  // ID of the sale transaction that sold this item
         location?: string;  // Physical location of this individual item
         condition?: string;  // Condition of the item (for refurbished items)
+        notes?: string;
     }>;
     availableItems?: string[];  // List of IDs for items currently available in stock
     soldItems?: string[];  // List of IDs for items that have been sold
@@ -893,7 +952,7 @@ export interface Product {
     isNewlyAdded?: boolean; // Flag to indicate if the product is newly added to inventory
     live?: boolean; // Flag to indicate if the product is live in the public store
     marketplaceStatus?: Record<string, 'Not Posted' | 'Posted' | 'Need Update' | 'Updated'>; // Status of product posting to various marketplaces
-    batteryCondition?: 'Excellent' | 'Good' | 'Fair' | 'Poor' | 'Not Applicable'; // Battery condition for electronic devices
+    batteryCondition?: string; // Battery condition, typically recorded as a manual percentage like "85%"
     canUpgradeRAM?: boolean; // Whether RAM can be upgraded
     canUpgradeSSD?: boolean; // Whether SSD can be upgraded
     archived?: boolean; // Flag to indicate if product is archived
@@ -905,6 +964,8 @@ export interface Product {
 export interface CartItem extends ProductVariant {
     productName: string;
     cartQuantity: number;
+    variantId?: string;
+    selectedItemIds?: string[];
     // Individual items sold in this transaction
     individualItemsSold?: Array<{
         id: string;
@@ -970,6 +1031,7 @@ export interface SaleTransaction {
     id: string;
     date: Date;
     type: SaleType;
+    originalSaleId?: string;
     items: CartItem[];
     totalAmount: number;
     subtotal: number;
@@ -1005,6 +1067,9 @@ export interface CustomerNote {
 
 export interface Customer {
     id: string;
+    uid?: string;
+    status?: CustomerStatus;
+    customerId?: string;
     name: string;
     email: string;
     phone: string;
@@ -1023,6 +1088,9 @@ export interface Customer {
     lastPurchaseDate?: Date;
     totalPurchases: number;
     loyaltyJoinDate?: Date;
+    // Optional payment/banking fields (shared with portal)
+    bankInfo?: BankInfo[];
+    paymentMethods?: PaymentMethod[];
 }
 
 export type CustomerStatus = 'pending' | 'approved' | 'blocked';
@@ -1066,6 +1134,8 @@ export interface CustomerPortalUser {
     address: string;
     status: CustomerStatus;
     erpCustomerId?: string;
+    type?: 'retail' | 'wholesale';
+    tags?: string[];
     loyaltyTier: 'Bronze' | 'Silver' | 'Gold' | 'Platinum';
     loyaltyPoints: number;
     totalPurchases: number;
@@ -1599,11 +1669,15 @@ export interface AppStore {
     branches: Branch[];
     currentBranchId: string;
     products: Product[];
+    productsSyncStatus: 'idle' | 'loading' | 'ready' | 'error';
     productCategories: string[];
     sales: SaleTransaction[];
     customers: Customer[];
     inventoryLogs: InventoryLog[];
     expenses: Expense[];
+    fixedAssets: FixedAsset[];
+    depreciationEntries: DepreciationEntry[];
+    financialSnapshots: FinancialSnapshot[];
     expenseCategories: string[];
     tasks: Task[];
     historyLogs: HistoryLog[];
@@ -1678,6 +1752,8 @@ export interface AppStore {
     updateAppSettings: (section: keyof AppSettings, settings: any) => Promise<void>;
     loadAppSettings: () => Promise<void>;
     loadCompanyInfo: () => Promise<void>;
+    subscribeToAppSettings: () => () => void;
+    subscribeToCompanyInfo: () => () => void;
     updateCompanyInfo: (info: CompanyInfo) => Promise<void>;
     addBranch: (branch: Omit<Branch, 'id'>) => Promise<void>;
     updateBranch: (branch: Branch) => Promise<void>;
@@ -1687,13 +1763,14 @@ export interface AppStore {
     updateProduct: (product: Product) => Promise<void>;
     updateProducts: (ids: string[], updates: Partial<Product>) => Promise<void>;
     deleteProducts: (ids: string[]) => Promise<void>;
+    setProductsSyncStatus: (status: 'idle' | 'loading' | 'ready' | 'error') => void;
     importProducts: (products: Product[]) => Promise<void>;
     addProductCategory: (cat: string) => void;
     deleteProductCategory: (cat: string) => void;
     updateProductMarketingContent: (id: string, content: MarketingContent) => Promise<void>;
     markProductAsConfigured: (id: string) => Promise<void>;
     addInventoryLog: (log: Omit<InventoryLog, 'id'|'date'>) => Promise<void>;
-    addHistoryLog: (log: Omit<HistoryLog, 'id'|'date'>) => void;
+    addHistoryLog: (log: Omit<HistoryLog, 'id'|'date'|'timestamp'>) => Promise<void>;
     setHistoryLogs: (logs: HistoryLog[]) => void;
     setSystemLogs: (logs: SystemLog[]) => void;
     addToCart: (variant: ProductVariant, productName: string) => void;
@@ -1714,12 +1791,13 @@ export interface AppStore {
         channel?: OrderChannel,
         fulfillmentStatus?: FulfillmentStatus,
         splitPayments?: SplitPayment[],
-        tip?: TipDetails
+        tip?: TipDetails,
+        originalSaleId?: string
     ) => SaleTransaction;
     
     updateSaleFulfillment: (saleId: string, status: FulfillmentStatus, tracking: string, carrier: string) => Promise<void>;
 
-    addCustomer: (customer: Omit<Customer, 'id'|'creditBalance'|'notes'|'createdAt'>) => Promise<void>;
+    addCustomer: (customer: Omit<Customer, 'id'|'creditBalance'|'notes'|'createdAt'>) => Promise<Customer>;
     updateCustomer: (customer: Customer) => Promise<void>;
     deleteCustomer: (id: string) => Promise<void>;
     addCustomerNote: (customerId: string, text: string) => Promise<void>;
@@ -1728,6 +1806,14 @@ export interface AppStore {
     addExpense: (expense: Omit<Expense, 'id'>) => Promise<void>;
     updateExpense: (id: string, updates: Partial<Expense>) => Promise<void>;
     deleteExpense: (id: string) => Promise<void>;
+    addFixedAsset: (asset: Omit<FixedAsset, 'id' | 'branchId' | 'accumulatedDepreciation' | 'netBookValue' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+    updateFixedAsset: (id: string, updates: Partial<FixedAsset>) => Promise<void>;
+    deleteFixedAsset: (id: string) => Promise<void>;
+    upsertDepreciationEntry: (entry: Omit<DepreciationEntry, 'id'> & { id?: string }) => Promise<void>;
+    deleteDepreciationEntry: (id: string) => Promise<void>;
+    addFinancialSnapshot: (snapshot: Omit<FinancialSnapshot, 'id' | 'branchId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+    updateFinancialSnapshot: (id: string, updates: Partial<FinancialSnapshot>) => Promise<void>;
+    deleteFinancialSnapshot: (id: string) => Promise<void>;
     submitExpenseForApproval: (id: string, userId: string) => void;
     approveExpense: (id: string, approverId: string) => void;
     rejectExpense: (id: string, approverId: string, rejectionReason?: string) => void;

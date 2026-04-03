@@ -1,9 +1,19 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { Suspense, useState, useMemo } from 'react';
 import type { AppStore, LazadaSettings, LazadaOrder, Product, MarketplacePriceRule } from '../types';
-import { XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, AreaChart, Area, Line } from 'recharts';
 import CompactTabs from './CompactTabs';
+import SegmentedStatusFilter from './SegmentedStatusFilter';
 import { Icon } from './icons';
+import UniversalLoader from './UniversalLoader';
+
+const AreaMetricChart = React.lazy(() => import('./AreaMetricChart'));
+const FinancialChart = React.lazy(() => import('./FinancialChart'));
+
+const ChartFallback = ({ height = 'h-72' }: { height?: string }) => (
+    <div className={`${height} flex items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/30`}>
+        <UniversalLoader size="md" label={null} />
+    </div>
+);
 
 const Lazada: React.FC<{ store: AppStore; target?: string }> = ({ store, target }) => {
     const { lazadaSettings, updateLazadaSettings, lazadaOrders, syncLazadaOrders, shipLazadaOrder, products, productCategories, appSettings, syncProductMarketingToLazada } = store;
@@ -109,26 +119,15 @@ const LazadaDashboard: React.FC<{ orders: LazadaOrder[], currency: string }> = (
                         </div>
                     </div>
                     <div className="h-80">
-                        <ResponsiveContainer width="100%" height={288}>
-                            <AreaChart data={performanceData}>
-                                <defs>
-                                    <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
-                                        <stop offset="5%" stopColor="#2563eb" stopOpacity={0.1}/>
-                                        <stop offset="95%" stopColor="#2563eb" stopOpacity={0}/>
-                                    </linearGradient>
-                                </defs>
-                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.1)" />
-                                <XAxis dataKey="date" tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} dy={10} />
-                                <YAxis yAxisId="left" tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} />
-                                <YAxis yAxisId="right" orientation="right" hide />
-                                <Tooltip 
-                                    contentStyle={{ backgroundColor: 'rgba(30, 41, 59, 0.9)', border: 'none', borderRadius: '8px', color: 'white' }}
-                                    labelStyle={{ color: '#cbd5e1' }}
-                                />
-                                <Area yAxisId="left" type="monotone" dataKey="revenue" stroke="#2563eb" strokeWidth={3} fill="url(#colorRevenue)" />
-                                <Line yAxisId="right" type="monotone" dataKey="visitors" stroke="#10b981" strokeWidth={2} dot={false} />
-                            </AreaChart>
-                        </ResponsiveContainer>
+                        <Suspense fallback={<ChartFallback height="h-80" />}>
+                            <AreaMetricChart
+                                data={performanceData}
+                                xDataKey="date"
+                                areas={[{ dataKey: 'revenue', name: 'Revenue', stroke: '#2563eb' }]}
+                                lines={[{ dataKey: 'visitors', name: 'Visitors', stroke: '#10b981', yAxisId: 'right' }]}
+                                height={288}
+                            />
+                        </Suspense>
                     </div>
                 </div>
 
@@ -176,6 +175,11 @@ const HealthBar: React.FC<{ label: string, value: number, color: string, display
 
 const LazadaOrdersView: React.FC<{ orders: LazadaOrder[], syncOrders: () => void, shipLazadaOrder: (id: string, tracking: string) => void, currency: string }> = ({ orders, syncOrders, shipLazadaOrder, currency }) => {
     const [filter, setFilter] = useState<'all' | 'pending' | 'ready_to_ship' | 'shipped' | 'delivered'>('all');
+    const statusOptions = (['all', 'pending', 'ready_to_ship', 'shipped', 'delivered'] as const).map(status => ({
+        value: status,
+        label: status.replace(/_/g, ' '),
+        count: status === 'all' ? orders.length : orders.filter(order => order.status === status).length,
+    }));
     const filteredOrders = orders.filter(o => filter === 'all' || o.status === filter);
 
     const generateTrackingNumber = () => {
@@ -192,13 +196,7 @@ const LazadaOrdersView: React.FC<{ orders: LazadaOrder[], syncOrders: () => void
     return (
         <div className="space-y-6">
             <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 flex flex-wrap justify-between items-center gap-4">
-                <div className="flex gap-2 overflow-x-auto no-scrollbar py-1">
-                    {['all', 'pending', 'ready_to_ship', 'shipped', 'delivered'].map(status => (
-                        <button key={status} onClick={() => setFilter(status as any)} className={`px-4 py-1.5 rounded-full text-xs font-bold uppercase transition-all ${filter === status ? 'bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600'}`}>
-                            {status.replace(/_/g, ' ')}
-                        </button>
-                    ))}
-                </div>
+                <SegmentedStatusFilter options={statusOptions} value={filter} onChange={(value) => setFilter(value as typeof filter)} theme="blue" />
                 <button onClick={syncOrders} className="btn btn-secondary btn-sm flex items-center gap-2 hover:text-blue-600"><RefreshIcon /> Sync Orders</button>
             </div>
             
@@ -486,19 +484,16 @@ const LazadaFinanceView: React.FC<{ currency: string }> = ({ currency }) => {
             <div className="lg:col-span-2 bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700">
                 <h2 className="text-lg font-bold mb-6 text-slate-900 dark:text-white">Income Analysis</h2>
                 <div className="h-72">
-                    <ResponsiveContainer width="100%" height={288}>
-                        <BarChart data={data}>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.1)" />
-                            <XAxis dataKey="name" tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} />
-                            <YAxis tick={{fontSize: 12, fill: '#94a3b8'}} axisLine={false} tickLine={false} />
-                            <Tooltip 
-                                contentStyle={{borderRadius: '8px', border: 'none', backgroundColor: '#1e293b', color: '#fff'}} 
-                                cursor={{fill: 'rgba(59, 130, 246, 0.1)'}}
-                                formatter={(val: number) => `${currency}${val}`} 
-                            />
-                            <Bar dataKey="income" fill="#3b82f6" radius={[4, 4, 0, 0]} barSize={40} />
-                        </BarChart>
-                    </ResponsiveContainer>
+                    <Suspense fallback={<ChartFallback />}>
+                        <FinancialChart
+                            type="bar"
+                            data={data}
+                            xDataKey="name"
+                            bars={[{ dataKey: 'income', name: 'Income', fill: '#3b82f6' }]}
+                            tooltipFormatter={(val: number) => `${currency}${val}`}
+                            height={288}
+                        />
+                    </Suspense>
                 </div>
             </div>
             <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex flex-col h-full">

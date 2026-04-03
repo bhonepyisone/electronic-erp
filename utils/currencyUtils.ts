@@ -2,6 +2,8 @@
  * Utility functions for currency conversion and formatting
  */
 
+import { formatCurrency as formatCurrencyWithConfig, getCurrencyConfigByCode } from './currencyFormatter';
+
 /**
  * Convert an amount from one currency to another using exchange rates
  * @param amount - The amount to convert
@@ -44,7 +46,14 @@ export const formatCurrency = (
   currencySymbol: string,
   decimalPlaces: number = 2
 ): string => {
-  return `${currencySymbol}${amount.toFixed(decimalPlaces)}`;
+  return formatCurrencyWithConfig(amount, {
+    code: 'CUSTOM',
+    symbol: currencySymbol,
+    position: 'prefix',
+    decimalPlaces,
+    thousandSeparator: ',',
+    decimalSeparator: '.',
+  });
 };
 
 /**
@@ -92,6 +101,8 @@ export const formatCurrencyByCode = (
   currencyCode: string,
   decimalPlaces: number = 2
 ): string => {
-  const symbol = getCurrencySymbol(currencyCode);
-  return formatCurrency(amount, symbol, decimalPlaces);
+  return formatCurrencyWithConfig(
+    amount,
+    getCurrencyConfigByCode(currencyCode, { decimalPlaces })
+  );
 };

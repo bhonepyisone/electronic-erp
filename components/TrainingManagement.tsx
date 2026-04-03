@@ -16,6 +16,7 @@ const TrainingManagement: React.FC<TrainingManagementProps> = ({ store, embedded
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [isAddingCourse, setIsAddingCourse] = useState(false);
   const [editingCourse, setEditingCourse] = useState<TrainingCourse | null>(null);
+  const [deletingCourseId, setDeletingCourseId] = useState<string | null>(null);
   const [newCourse, setNewCourse] = useState<Omit<TrainingCourse, 'id' | 'createdAt' | 'updatedAt'>>({
     title: '',
     description: '',
@@ -86,9 +87,19 @@ const TrainingManagement: React.FC<TrainingManagementProps> = ({ store, embedded
     setEditingCourse(null);
   };
 
-  const handleDeleteCourse = (courseId: string) => {
-    if (window.confirm('Are you sure you want to delete this course?')) {
-      deleteTrainingCourse(courseId);
+  const handleDeleteCourse = async (courseId: string) => {
+    if (!window.confirm('Are you sure you want to delete this course?')) {
+      return;
+    }
+
+    setDeletingCourseId(courseId);
+    try {
+      await deleteTrainingCourse(courseId);
+    } catch (error) {
+      console.error('Error deleting course:', error);
+      alert(error instanceof Error ? error.message : 'Failed to delete course');
+    } finally {
+      setDeletingCourseId(null);
     }
   };
 

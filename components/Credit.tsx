@@ -1,15 +1,33 @@
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { Suspense, useState, useMemo, useEffect } from 'react';
 import type { AppStore, Customer } from '../types';
 import { Table, Button, Tag } from 'antd';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import CompactTabs from './CompactTabs';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import UniversalLoader from './UniversalLoader';
+
+const FinancialChart = React.lazy(() => import('./FinancialChart'));
+
+const ChartFallback = () => (
+    <div className="flex h-80 items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/30">
+        <UniversalLoader size="md" label={null} />
+    </div>
+);
 
 type CreditTab = 'overview' | 'debtors' | 'history';
 
 const Credit: React.FC<{ store: AppStore }> = ({ store }) => {
     const { customers, sales, appSettings, processDebtPayment } = store;
+    const currencyConfig = getCurrencyConfigFromSettings(appSettings);
+    const formatMoney = (amount: number) => formatCurrency(amount, currencyConfig);
+    const getSafeDate = (value: unknown): Date => {
+        if (value instanceof Date) return value;
+        if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+            return (value as { toDate: () => Date }).toDate();
+        }
+        const parsed = new Date(value as string | number | Date);
+        return Number.isNaN(parsed.getTime()) ? new Date(0) : parsed;
+    };
     
     // Debug sales data
     useEffect(() => {
@@ -35,20 +53,23 @@ const Credit: React.FC<{ store: AppStore }> = ({ store }) => {
     const [paymentNote, setPaymentNote] = useState('');
 
     const debtors = useMemo(() => 
-        customers.filter(c => c.creditBalance > 0).sort((a, b) => b.creditBalance - a.creditBalance),
+        (customers || []).filter(c => (c.creditBalance || 0) > 0).sort((a, b) => (b.creditBalance || 0) - (a.creditBalance || 0)),
     [customers]);
 
-    const totalDebt = debtors.reduce((sum, c) => sum + c.creditBalance, 0);
-    const totalCreditLimit = customers.reduce((sum, c) => sum + c.creditLimit, 0);
+    const totalDebt = debtors.reduce((sum, c) => sum + (c.creditBalance || 0), 0);
+    const totalCreditLimit = (customers || []).reduce((sum, c) => sum + (c.creditLimit || 0), 0);
 
     const filteredDebtors = useMemo(() => 
-        debtors.filter(c => c.name.toLowerCase().includes(searchTerm.toLowerCase()) || c.phone.includes(searchTerm))
+        debtors.filter(c =>
+            (c.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+            (c.phone || '').includes(searchTerm)
+        )
     , [debtors, searchTerm]);
 
     const creditHistory = useMemo(() => 
-        sales
+        (sales || [])
             .filter(s => s.type === 'Credit' || s.type === 'Debt Payment')
-            .sort((a, b) => b.date.getTime() - a.date.getTime())
+            .sort((a, b) => getSafeDate(b.date).getTime() - getSafeDate(a.date).getTime())
     , [sales]);
 
     const openPaymentModal = (customer: Customer) => {
@@ -105,22 +126,17 @@ const Credit: React.FC<{ store: AppStore }> = ({ store }) => {
                         <div className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
                             <h3 className="text-lg font-bold mb-6 text-slate-900 dark:text-white">Top 10 Debtors</h3>
                             <div className="h-80">
-                                <ResponsiveContainer width="100%" height={320}>
-                                    <BarChart data={debtors.slice(0, 10).map(c => ({ name: c.name, debt: c.creditBalance }))}>
-                                        <XAxis dataKey="name" stroke="#94a3b8" fontSize={12} tickLine={false} axisLine={false} />
-                                        <YAxis stroke="#94a3b8" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(val) => `${getCurrencyConfigFromSettings(appSettings).symbol}${val}`} />
-                                        <Tooltip 
-                                            cursor={{fill: 'transparent'}}
-                                            contentStyle={{ backgroundColor: '#1e293b', border: 'none', borderRadius: '8px', color: '#fff' }}
-                                            formatter={(val: number) => [`${getCurrencyConfigFromSettings(appSettings).symbol}${val.toFixed(2)}`, 'Debt']}
-                                        />
-                                        <Bar dataKey="debt" radius={[4, 4, 0, 0]} barSize={40}>
-                                            {debtors.slice(0, 10).map((entry, index) => (
-                                                <Cell key={`cell-${index}`} fill={index < 3 ? '#ef4444' : '#6366f1'} />
-                                            ))}
-                                        </Bar>
-                                    </BarChart>
-                                </ResponsiveContainer>
+                                <Suspense fallback={<ChartFallback />}>
+                                    <FinancialChart
+                                        type="bar"
+                                        data={debtors.slice(0, 10).map(c => ({ name: c.name, debt: c.creditBalance }))}
+                                        xDataKey="name"
+                                        bars={[{ dataKey: 'debt', name: 'Debt', fill: '#6366f1' }]}
+                                        yTickFormatter={(val) => formatMoney(Number(val))}
+                                        tooltipFormatter={(val: number) => [formatMoney(val), 'Debt']}
+                                        height={320}
+                                    />
+                                </Suspense>
                             </div>
                         </div>
                     </div>
@@ -152,8 +168,8 @@ const Credit: React.FC<{ store: AppStore }> = ({ store }) => {
                                 key: 'contact',
                                 render: (_, record) => (
                                     <div className="text-slate-500 dark:text-slate-400">
-                                        <div>{record.phone}</div>
-                                        <div className="text-xs">{record.email}</div>
+                                        <div>{record.phone || '-'}</div>
+                                        <div className="text-xs">{record.email || '-'}</div>
                                     </div>
                                 ),
                             }, {
@@ -162,9 +178,7 @@ const Credit: React.FC<{ store: AppStore }> = ({ store }) => {
                                 key: 'creditLimit',
                                 align: 'right',
                                 render: (limit: number) => (
-                                    <span className="text-slate-600 dark:text-slate-400">
-                                        {appSettings.financials.currencySymbol}{limit.toLocaleString()}
-                                    </span>
+                                    <span className="text-slate-600 dark:text-slate-400">{formatMoney(limit)}</span>
                                 ),
                             }, {
                                 title: 'Outstanding Debt',
@@ -172,9 +186,7 @@ const Credit: React.FC<{ store: AppStore }> = ({ store }) => {
                                 key: 'outstandingDebt',
                                 align: 'right',
                                 render: (balance: number) => (
-                                    <span className="font-bold text-red-500">
-                                        {appSettings.financials.currencySymbol}{balance.toFixed(2)}
-                                    </span>
+                                    <span className="font-bold text-red-500">{formatMoney(balance)}</span>
                                 ),
                             }, {
                                 title: 'Status',
@@ -235,30 +247,30 @@ const Credit: React.FC<{ store: AppStore }> = ({ store }) => {
                             <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
                                 {creditHistory.map(txn => (
                                     <tr key={txn.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30">
-                                        <td className="p-4 text-slate-500">{new Date(txn.date).toLocaleDateString()} {new Date(txn.date).toLocaleTimeString()}</td>
+                                        <td className="p-4 text-slate-500">{getSafeDate(txn.date).toLocaleDateString()} {getSafeDate(txn.date).toLocaleTimeString()}</td>
                                         <td className="p-4 font-mono text-xs text-slate-400">{txn.id}</td>
-                                        <td className="p-4 font-medium text-slate-800 dark:text-slate-200">{txn.customerName}</td>
+                                        <td className="p-4 font-medium text-slate-800 dark:text-slate-200">{txn.customerName || 'Walk-in'}</td>
                                         <td className="p-4">
                                             <span className={`px-2 py-1 rounded-full text-xs font-bold ${txn.type === 'Debt Payment' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
                                                 {txn.type}
                                             </span>
                                         </td>
                                         <td className={`p-4 text-right font-bold ${txn.type === 'Debt Payment' ? 'text-green-600' : 'text-red-500'}`}>
-                                            {txn.type === 'Debt Payment' ? '-' : '+'}{appSettings.financials.currencySymbol}{txn.totalAmount.toFixed(2)}
+                                            {txn.type === 'Debt Payment' ? '-' : '+'}{formatMoney(txn.totalAmount || 0)}
                                         </td>
                                         <td className="p-4 text-right text-slate-500 dark:text-slate-400">
                                             {txn.type === 'Credit' ? (
                                                 // For credit sales, show paid amount / total amount
                                                 <div>
-                                                    <div>{appSettings.financials.currencySymbol}{(txn.debtPaidAmount || 0).toFixed(2)} / {appSettings.financials.currencySymbol}{txn.totalAmount.toFixed(2)}</div>
-                                                    <div className="text-xs">{txn.debtAmount ? ((txn.debtAmount / txn.totalAmount) * 100).toFixed(1) : 0}% remaining</div>
+                                                    <div>{formatMoney(txn.debtPaidAmount || 0)} / {formatMoney(txn.totalAmount || 0)}</div>
+                                                    <div className="text-xs">{txn.debtAmount && txn.totalAmount ? ((txn.debtAmount / txn.totalAmount) * 100).toFixed(1) : 0}% remaining</div>
                                                 </div>
                                             ) : (
                                                 // For debt payments, show N/A
                                                 <span className="text-xs">N/A</span>
                                             )}
                                         </td>
-                                        <td className="p-4 text-slate-500 dark:text-slate-400 text-xs">{txn.notes}</td>
+                                        <td className="p-4 text-slate-500 dark:text-slate-400 text-xs">{txn.notes || '-'}</td>
                                     </tr>
                                 ))}
                                 {creditHistory.length === 0 && <tr><td colSpan={7} className="p-8 text-center text-slate-500">No credit history found.</td></tr>}

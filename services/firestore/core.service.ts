@@ -1,6 +1,7 @@
 // Core Firestore Service Utilities
 import { 
   collection, 
+  getDocs,
   onSnapshot, 
   query, 
   orderBy, 
@@ -11,6 +12,50 @@ import {
   CollectionReference
 } from 'firebase/firestore';
 import { db } from '../../firebase';
+
+const isProductCollection = (collectionName: string) =>
+  collectionName === 'products' || collectionName === 'publicProducts';
+
+const productMatchesBranch = (data: Record<string, any>, branchId: string) => {
+  const documentBranchId = data.branchId;
+  const variants = Array.isArray(data.variants) ? data.variants : [];
+
+  const hasBranchStockForBranch = variants.some((variant) => {
+    const branchStock = variant?.branchStock;
+    return !!branchStock && Object.prototype.hasOwnProperty.call(branchStock, branchId);
+  });
+
+  if (branchId === 'MAIN') {
+    return (
+      documentBranchId === 'MAIN' ||
+      documentBranchId === undefined ||
+      documentBranchId === null ||
+      hasBranchStockForBranch
+    );
+  }
+
+  return documentBranchId === branchId || hasBranchStockForBranch;
+};
+
+const matchesBranchScope = (
+  collectionName: string,
+  data: Record<string, any>,
+  branchId?: string
+) => {
+  if (!branchId || branchId === 'all') {
+    return true;
+  }
+
+  if (isProductCollection(collectionName)) {
+    return productMatchesBranch(data, branchId);
+  }
+
+  if (branchId === 'MAIN') {
+    return data.branchId === 'MAIN' || data.branchId === undefined || data.branchId === null;
+  }
+
+  return data.branchId === branchId;
+};
 
 // Generic subscription handler with error handling and branch filtering
 export const createSubscription = <T>(
@@ -30,11 +75,9 @@ export const createSubscription = <T>(
     // Apply branch filtering if branchId is provided and not 'all'
     const conditions = [];
     if (branchId && branchId !== 'all') {
-      // For backward compatibility, also include documents without branchId field when querying for MAIN
-      if (branchId === 'MAIN') {
-        // For MAIN branch, we query for both documents with branchId: 'MAIN' and those without branchId
-        // We'll filter in the snapshot callback instead
-      } else {
+      // Product visibility is stock-driven via variant.branchStock as well as top-level
+      // branchId, so we keep the query broad and filter in memory for that collection.
+      if (!isProductCollection(collectionName) && branchId !== 'MAIN') {
         conditions.push(where('branchId', '==', branchId));
       }
     }
@@ -55,33 +98,16 @@ export const createSubscription = <T>(
           snapshot.forEach((doc) => {
             const data = doc.data();
             
-            // Apply branch filtering in memory for MAIN branch to include docs without branchId
-            if (branchId && branchId !== 'all') {
-              if (branchId === 'MAIN') {
-                // Include if branchId matches or if no branchId field exists
-                if (data.branchId === 'MAIN' || data.branchId === undefined || data.branchId === null) {
-                  items.push({
-                    ...data,
-                    id: doc.id
-                  } as T);
-                }
-              } else {
-                // For other branches, only include matching branchId
-                if (data.branchId === branchId) {
-                  items.push({
-                    ...data,
-                    id: doc.id
-                  } as T);
-                } else {
-                  console.log(`Skipping document ${doc.id} with branchId ${data.branchId} (expected ${branchId})`);
-                }
-              }
-            } else {
+            if (matchesBranchScope(collectionName, data, branchId)) {
               // No branch filtering
               items.push({
                 ...data,
                 id: doc.id
               } as T);
+            } else {
+              console.log(`Skipping document ${doc.id} from ${collectionName} for branch ${branchId}`, {
+                documentBranchId: data.branchId
+              });
             }
           });
           
@@ -104,6 +130,51 @@ export const createSubscription = <T>(
     console.error(`Failed to set up subscription for ${collectionName}:`, setupError);
     errorCallback?.(setupError as Error);
     return () => {}; // Return noop cleanup function
+  }
+};
+
+export const fetchCollectionOnce = async <T>(
+  collectionName: string,
+  orderByField?: string,
+  orderByDirection: 'asc' | 'desc' = 'desc',
+  branchId?: string
+): Promise<T[]> => {
+  try {
+    const baseCollection = collection(db, collectionName);
+    let q: Query | CollectionReference = baseCollection;
+
+    const conditions = [];
+    if (branchId && branchId !== 'all') {
+      if (!isProductCollection(collectionName) && branchId !== 'MAIN') {
+        conditions.push(where('branchId', '==', branchId));
+      }
+    }
+
+    if (orderByField) {
+      conditions.push(orderBy(orderByField, orderByDirection));
+    }
+
+    if (conditions.length > 0) {
+      q = query(baseCollection, ...conditions);
+    }
+
+    const snapshot = await getDocs(q);
+    const items: T[] = [];
+
+    snapshot.forEach((doc) => {
+      const data = doc.data();
+      if (matchesBranchScope(collectionName, data, branchId)) {
+        items.push({
+          ...data,
+          id: doc.id
+        } as T);
+      }
+    });
+
+    return items;
+  } catch (error) {
+    console.error(`Error fetching collection ${collectionName}:`, error);
+    throw error;
   }
 };
 
@@ -140,9 +211,11 @@ export const getCollection = async <T>(
       q = query(baseCollection, ...conditions);
     }
     
-    // Note: This would need to use getDocs instead of onSnapshot for one-time reads
-    // For now, we'll implement this when needed
-    throw new Error('getCollection not yet implemented - use subscription pattern instead');
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((doc) => ({
+      ...doc.data(),
+      id: doc.id
+    } as T));
   } catch (error) {
     console.error(`Error fetching collection ${collectionName}:`, error);
     throw error;
