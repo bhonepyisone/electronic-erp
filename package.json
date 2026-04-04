@@ -10,6 +10,7 @@
     "build:all": "npm run build && npm run build:functions",
     "deploy": "npm run build:all && node ./node_modules/firebase-tools/lib/bin/firebase.js deploy",
     "preview": "node ./node_modules/vite/bin/vite.js preview",
+    "postinstall": "node scripts/install-githooks.cjs",
     "setup-env": "node setup-env.cjs",
     "data:firestore": "node scripts/manage-firestore-data.mjs",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
