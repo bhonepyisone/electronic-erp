@@ -6858,6 +6858,10 @@ const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
         });
     }, [archivedProducts, archiveSearchTerm]);
 
+    const noArchiveResultsMessage = archiveSearchTerm.trim()
+        ? 'No archived products match your search.'
+        : 'No archived products yet.';
+
     const paginatedArchivedProducts = filteredArchivedProducts.slice((archivePage - 1) * archivePageSize, archivePage * archivePageSize);
     const totalArchivePages = Math.max(1, Math.ceil(filteredArchivedProducts.length / archivePageSize));
     
@@ -6882,7 +6886,7 @@ const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
 
             {filteredArchivedProducts.length === 0 ? (
                 <div className="bg-white dark:bg-slate-800 p-12 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 text-center text-slate-500">
-                    No archived products match your search.
+                    {noArchiveResultsMessage}
                 </div>
             ) : (
                 <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
@@ -6892,33 +6896,40 @@ const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
                                 <tr>
                                     <th className="px-4 py-3 font-semibold">Product</th>
                                     <th className="px-4 py-3 font-semibold">Category</th>
+                                    <th className="px-4 py-3 font-semibold">SKU</th>
+                                    <th className="px-4 py-3 font-semibold">Barcode</th>
                                     <th className="px-4 py-3 font-semibold">Stock</th>
                                     <th className="px-4 py-3 font-semibold">Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {paginatedArchivedProducts.map((record) => (
-                                    <tr key={record.id} className="border-t border-slate-200 dark:border-slate-700">
-                                        <td className="px-4 py-3">
-                                            <div className="font-medium">{record.name}</div>
-                                            <div className="text-xs text-slate-500">{record.brand} {record.model}</div>
-                                        </td>
-                                        <td className="px-4 py-3">{record.category}</td>
-                                        <td className="px-4 py-3">{getStock(record)}</td>
-                                        <td className="px-4 py-3">
-                                            <div className="flex items-center gap-2">
-                                                <InventoryIconButton label="Restore Product" size="small" onClick={() => handleRestore(record)}>
-                                                    <Icon name="corner-up-left" size={12} />
-                                                </InventoryIconButton>
-                                                {canPermanentlyDelete && (
-                                                    <InventoryIconButton label="Delete Product" size="small" danger onClick={() => handleDelete(record)}>
-                                                        <Icon name="trash" size={12} />
+                                {paginatedArchivedProducts.map((record) => {
+                                    const firstVariant = record.variants?.[0];
+                                    return (
+                                        <tr key={record.id} className="border-t border-slate-200 dark:border-slate-700">
+                                            <td className="px-4 py-3">
+                                                <div className="font-medium">{record.name}</div>
+                                                <div className="text-xs text-slate-500">{record.brand} {record.model}</div>
+                                            </td>
+                                            <td className="px-4 py-3">{record.category}</td>
+                                            <td className="px-4 py-3 text-xs">{firstVariant?.sku || '-'}</td>
+                                            <td className="px-4 py-3 text-xs">{firstVariant?.barcode || '-'}</td>
+                                            <td className="px-4 py-3">{getStock(record)}</td>
+                                            <td className="px-4 py-3">
+                                                <div className="flex items-center gap-2">
+                                                    <InventoryIconButton label="Restore Product" size="small" onClick={() => handleRestore(record)}>
+                                                        <Icon name="corner-up-left" size={12} />
                                                     </InventoryIconButton>
-                                                )}
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))}
+                                                    {canPermanentlyDelete && (
+                                                        <InventoryIconButton label="Delete Product" size="small" danger onClick={() => handleDelete(record)}>
+                                                            <Icon name="trash" size={12} />
+                                                        </InventoryIconButton>
+                                                    )}
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>
