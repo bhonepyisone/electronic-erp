@@ -6844,13 +6844,17 @@ const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
         const searchLower = archiveSearchTerm.toLowerCase();
 
         return archivedProducts.filter((product) => {
-            const nameMatch = product.name.toLowerCase().includes(searchLower);
-            const brandMatch = product.brand.toLowerCase().includes(searchLower);
-            const modelMatch = product.model.toLowerCase().includes(searchLower);
-            const categoryMatch = product.category.toLowerCase().includes(searchLower);
-            const supplierMatch = product.supplier.toLowerCase().includes(searchLower);
+            const nameMatch = (product.name || '').toLowerCase().includes(searchLower);
+            const brandMatch = (product.brand || '').toLowerCase().includes(searchLower);
+            const modelMatch = (product.model || '').toLowerCase().includes(searchLower);
+            const categoryMatch = (product.category || '').toLowerCase().includes(searchLower);
+            const supplierMatch = (product.supplier || '').toLowerCase().includes(searchLower);
+            const variantMatch = (product.variants || []).some((variant) =>
+                (variant.sku || '').toLowerCase().includes(searchLower) ||
+                (variant.barcode || '').toLowerCase().includes(searchLower)
+            );
 
-            return nameMatch || brandMatch || modelMatch || categoryMatch || supplierMatch;
+            return nameMatch || brandMatch || modelMatch || categoryMatch || supplierMatch || variantMatch;
         });
     }, [archivedProducts, archiveSearchTerm]);
 
