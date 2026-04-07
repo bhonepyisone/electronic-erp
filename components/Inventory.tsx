@@ -308,6 +308,113 @@ const sumBranchStock = (branchStock?: Record<string, number>) => {
     return values.reduce((sum, value) => sum + value, 0);
 };
 
+type VariantStatus = 'Ready' | 'Service';
+
+const normalizeItemStatus = (status?: string): VariantStatus | undefined =>
+    status === 'Ready' || status === 'Service' ? status : undefined;
+
+const toNonNegativeInteger = (value: number) => {
+    if (!Number.isFinite(value)) {
+        return 0;
+    }
+
+    return Math.max(0, Math.floor(value));
+};
+
+const getAvailableItemCountsForVariant = (
+    variant: ProductVariant,
+    currentBranchId: string,
+    fallbackProductStatus: VariantStatus
+): { ready: number; service: number } => {
+    const hasIndividualItems = Array.isArray(variant.individualItems) && variant.individualItems.length > 0;
+
+    if (!hasIndividualItems) {
+        const fallbackStatus = normalizeItemStatus(variant.productStatus) || fallbackProductStatus;
+        const branchScopedQuantity =
+            currentBranchId !== 'all' && currentBranchId && Object.prototype.hasOwnProperty.call(variant.branchStock || {}, currentBranchId)
+                ? toNonNegativeInteger(Number((variant.branchStock as Record<string, number>)[currentBranchId]) || 0)
+                : toNonNegativeInteger(Number(variant.quantity) || 0);
+
+        return fallbackStatus === 'Service'
+            ? { ready: 0, service: branchScopedQuantity }
+            : { ready: branchScopedQuantity, service: 0 };
+    }
+
+    if (currentBranchId !== 'all' && currentBranchId && Object.prototype.hasOwnProperty.call(variant.branchStock || {}, currentBranchId)) {
+        const branchQuantity = toNonNegativeInteger(Number((variant.branchStock as Record<string, number>)[currentBranchId]) || 0);
+        const fallbackStatus = normalizeItemStatus(variant.productStatus) || fallbackProductStatus;
+
+        return fallbackStatus === 'Service'
+            ? { ready: 0, service: branchQuantity }
+            : { ready: branchQuantity, service: 0 };
+    }
+
+    const availableItemIds = Array.isArray(variant.availableItems) && variant.availableItems.length > 0
+        ? new Set(variant.availableItems)
+        : undefined;
+
+    const availableItems = (variant.individualItems || []).filter((item) => {
+        if (!item) {
+            return false;
+        }
+
+        if (availableItemIds) {
+            return availableItemIds.has(item.id);
+        }
+
+        return item.sold !== true;
+    });
+
+    if (availableItems.length === 0) {
+        return {
+            ready: 0,
+            service: 0
+        };
+    }
+
+    return availableItems.reduce((acc, item) => {
+        const status = normalizeItemStatus(item.productStatus)
+            || normalizeItemStatus(variant.productStatus)
+            || fallbackProductStatus;
+
+        if (status === 'Service') {
+            acc.service += 1;
+        } else {
+            acc.ready += 1;
+        }
+
+        return acc;
+    }, { ready: 0, service: 0 });
+};
+
+const getProductStatusSplit = (
+    product: Product,
+    currentBranchId: string
+): { ready: number; service: number; total: number } => {
+    const counts = (product?.variants || []).reduce((acc, variant) => {
+        const fallbackStatus = normalizeItemStatus(product.productStatus) || normalizeItemStatus(variant.productStatus) || 'Ready';
+        const variantCounts = getAvailableItemCountsForVariant(variant, currentBranchId, fallbackStatus);
+        return {
+            ready: acc.ready + variantCounts.ready,
+            service: acc.service + variantCounts.service
+        };
+    }, { ready: 0, service: 0 });
+
+    return {
+        ...counts,
+        total: counts.ready + counts.service
+    };
+};
+
+const getProductInventoryStockByStatus = (
+    product: Product,
+    currentBranchId: string,
+    status: VariantStatus
+) => {
+    const split = getProductStatusSplit(product, currentBranchId);
+    return status === 'Service' ? split.service : split.ready;
+};
+
 const applyInventoryLogsToProducts = (
     products: Product[],
     logs: Array<Omit<InventoryLog, 'id' | 'date'>>
@@ -464,11 +571,15 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     const { openModal: openEntityModal } = useEntityModal();
 
     const { products, productsSyncStatus, sales, updateProducts, deleteProducts, currentUser, importProducts, appSettings, productCategories, addInventoryLog, currentBranchId, updateProduct } = store;
+    const getBranchStock = useCallback(
+        (p: Product) => getProductInventoryStockByStatus(p, currentBranchId, 'Service'),
+        [currentBranchId]
+    );
     
     // Filter products to show only services
     const serviceProducts = useMemo(() => {
-        return products.filter(product => product.productStatus === 'Service');
-    }, [products]);
+        return products.filter(product => getBranchStock(product) > 0);
+    }, [products, getBranchStock]);
     
     // Custom onViewProduct that opens the new entity view modal
     const handleViewProduct = (product: Product) => {
@@ -525,21 +636,6 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     const [editingProduct, setEditingProduct] = useState<Product | null>(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
     
-    // Get branch stock for current branch
-    const getBranchStock = useCallback((product: Product) => {
-        if (currentBranchId === 'all') {
-            // Return total stock across all branches
-            return product.variants.reduce((total, variant) => {
-                return total + (variant.quantity || 0);
-            }, 0);
-        } else {
-            // Return stock for current branch
-            return product.variants.reduce((total, variant) => {
-                return total + ((variant.branchStock?.[currentBranchId] as number) || 0);
-            }, 0);
-        }
-    }, [currentBranchId]);
-
     const formatInventoryListPrice = useCallback((amount: number) => {
         const currencyConfig = getCurrencyConfigFromSettings(appSettings);
         return formatCurrencyNew(amount, currencyConfig);
@@ -729,6 +825,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
         productsToExport.forEach(product => {
             // Export first variant's data along with product info
             const variant = product.variants[0] || {};
+            const serviceStock = getBranchStock(product);
             const row = [
                 escapeCsvCell(product.name),
                 escapeCsvCell(product.brand),
@@ -741,7 +838,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 escapeCsvCell(variant.costPrice),
                 escapeCsvCell(variant.salePrice),
                 escapeCsvCell(variant.wholesalePrice),
-                escapeCsvCell((variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity),
+                escapeCsvCell(serviceStock),
                 escapeCsvCell(variant.warranty),
                 escapeCsvCell(variant.notes)
             ];
@@ -1112,6 +1209,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             productsToExport.forEach(product => {
                                 // Export first variant's data along with product info
                                 const variant = product.variants[0] || {};
+                                const serviceStock = getBranchStock(product);
                                 const row = [
                                     escapeCsvCell(product.name),
                                     escapeCsvCell(product.brand),
@@ -1124,7 +1222,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                     escapeCsvCell(variant.costPrice),
                                     escapeCsvCell(variant.salePrice),
                                     escapeCsvCell(variant.wholesalePrice),
-                                    escapeCsvCell(variant.quantity),
+                                    escapeCsvCell(serviceStock),
                                     escapeCsvCell(variant.warranty),
                                     escapeCsvCell(variant.notes)
                                 ];
@@ -2221,13 +2319,10 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
     const itemsPerPage = 50; // Adjust as needed
     const [visibleRowCount, setVisibleRowCount] = useState(INITIAL_INVENTORY_RENDER_COUNT);
     
-    const getBranchStock = (p: Product) => {
-      const variants = p?.variants ?? [];
-      return variants.reduce((sum, v) => {
-        const val = currentBranchId === 'all' ? (v?.quantity ?? 0) : (v?.branchStock?.[currentBranchId] ?? 0);
-        return sum + val;
-      }, 0);
-    }
+    const getBranchStock = useCallback(
+        (p: Product) => getProductInventoryStockByStatus(p, currentBranchId, 'Ready'),
+        [currentBranchId]
+    );
 
     const getProductStockStatus = (p: Product) => {
         const totalStock = getBranchStock(p);
