@@ -6806,6 +6806,7 @@ const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
         currentUserRole === 'business-owner' ||
         currentUserRole === 'manager';
     const [archivePage, setArchivePage] = useState(1);
+    const [archiveSearchTerm, setArchiveSearchTerm] = useState('');
     const archivePageSize = 20;
     
     // Get archived products
@@ -6835,19 +6836,49 @@ const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
         });
     };
 
-    const paginatedArchivedProducts = archivedProducts.slice((archivePage - 1) * archivePageSize, archivePage * archivePageSize);
-    const totalArchivePages = Math.max(1, Math.ceil(archivedProducts.length / archivePageSize));
+    const filteredArchivedProducts = useMemo(() => {
+        if (!archiveSearchTerm) {
+            return archivedProducts;
+        }
+
+        const searchLower = archiveSearchTerm.toLowerCase();
+
+        return archivedProducts.filter((product) => {
+            const nameMatch = product.name.toLowerCase().includes(searchLower);
+            const brandMatch = product.brand.toLowerCase().includes(searchLower);
+            const modelMatch = product.model.toLowerCase().includes(searchLower);
+            const categoryMatch = product.category.toLowerCase().includes(searchLower);
+            const supplierMatch = product.supplier.toLowerCase().includes(searchLower);
+
+            return nameMatch || brandMatch || modelMatch || categoryMatch || supplierMatch;
+        });
+    }, [archivedProducts, archiveSearchTerm]);
+
+    const paginatedArchivedProducts = filteredArchivedProducts.slice((archivePage - 1) * archivePageSize, archivePage * archivePageSize);
+    const totalArchivePages = Math.max(1, Math.ceil(filteredArchivedProducts.length / archivePageSize));
     
     return (
         <div className="space-y-6">
             <div className="bg-white dark:bg-slate-800 p-4 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700">
                 <h2 className="text-lg font-bold text-slate-900 dark:text-white mb-2">Archived Products</h2>
                 <p className="text-sm text-slate-500">Restore archived products back into inventory, or permanently delete them from the system.</p>
+                <div className="mt-4">
+                    <input
+                        type="text"
+                        value={archiveSearchTerm}
+                        onChange={(e) => {
+                            setArchivePage(1);
+                            setArchiveSearchTerm(e.target.value);
+                        }}
+                        placeholder="Search archived products..."
+                        className="input-field"
+                    />
+                </div>
             </div>
-            
-            {archivedProducts.length === 0 ? (
+
+            {filteredArchivedProducts.length === 0 ? (
                 <div className="bg-white dark:bg-slate-800 p-12 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 text-center text-slate-500">
-                    No archived products
+                    No archived products match your search.
                 </div>
             ) : (
                 <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
