@@ -1,7 +1,91 @@
+const buildFallbackIndividualItems = (existingVariant: any, itemCount: number) => {
+    const variantCopy = {
+        ...existingVariant,
+        individualItems: Array.isArray(existingVariant.individualItems) ? [...existingVariant.individualItems] : [],
+        availableItems: Array.isArray(existingVariant.availableItems) ? [...existingVariant.availableItems] : [],
+        soldItems: Array.isArray(existingVariant.soldItems) ? [...existingVariant.soldItems] : []
+    };
+
+    const baseIdentifier = existingVariant.barcode || existingVariant.sku || existingVariant.id;
+
+    const existingNumbers = (existingVariant.individualItems || [])
+        .map((item: any) => {
+            const match = typeof item?.id === 'string' ? item.id.match(/-(\d+)$/) : null;
+            return match ? Number(match[1]) : 0;
+        })
+        .filter((num: number) => Number.isFinite(num) && num > 0);
+
+    let nextItemNumber = existingNumbers.length > 0 ? Math.max(...existingNumbers) + 1 : 1;
+
+    const normalizedQuantity = Math.max(0, Number(existingVariant.quantity) || 0);
+    const targetCount = Math.max(itemCount, normalizedQuantity);
+
+    if (variantCopy.individualItems.length < targetCount) {
+        for (let i = variantCopy.individualItems.length; i < targetCount; i++) {
+            const itemId = `${existingVariant.id}-item-${nextItemNumber}`;
+            const itemBarcode = `${baseIdentifier}-${nextItemNumber}`;
+
+            variantCopy.individualItems.push({
+                id: itemId,
+                barcode: itemBarcode,
+                productStatus: existingVariant.productStatus,
+                processor: existingVariant.processor,
+                cores: existingVariant.cores,
+                ramSlot1: existingVariant.ramSlot1,
+                ramSlot2: existingVariant.ramSlot2,
+                ramSlot3: existingVariant.ramSlot3,
+                ramSlot4: existingVariant.ramSlot4,
+                storage: existingVariant.storage,
+                storageUpgrade: existingVariant.storageUpgrade,
+                graphicsGpu: existingVariant.graphicsGpu,
+                resolution: existingVariant.resolution,
+                touchscreen: existingVariant.touchscreen,
+                webcam: existingVariant.webcam,
+                backlitKb: existingVariant.backlitKb,
+                fingerprint: existingVariant.fingerprint,
+                wifiStandard: existingVariant.wifiStandard,
+                portType: existingVariant.portType,
+                simNetwork: existingVariant.simNetwork,
+                batteryCondition: existingVariant.batteryCondition,
+                batteryHealth: existingVariant.batteryHealth,
+                batteryCycles: existingVariant.batteryCycles,
+                designCapacity: existingVariant.designCapacity,
+                fullChargeCap: existingVariant.fullChargeCap,
+                os: existingVariant.os,
+                keyboardTest: existingVariant.keyboardTest,
+                displayTest: existingVariant.displayTest,
+                portsTest: existingVariant.portsTest,
+                speakerTest: existingVariant.speakerTest,
+                micTest: existingVariant.micTest,
+                cameraTest: existingVariant.cameraTest,
+                bodyAPhoto: existingVariant.bodyAPhoto,
+                bodyBPhoto: existingVariant.bodyBPhoto,
+                bodyCPhoto: existingVariant.bodyCPhoto,
+                bodyDPhoto: existingVariant.bodyDPhoto,
+                warranty: existingVariant.warranty,
+                serialNumber: existingVariant.serialNumber,
+                rfidTag: existingVariant.rfidTag,
+                batchNumber: existingVariant.batchNumber,
+                expiryDate: existingVariant.expiryDate,
+                sold: false,
+                location: existingVariant.location,
+                condition: existingVariant.condition,
+                notes: existingVariant.notes
+            });
+
+            variantCopy.availableItems.push(itemId);
+            nextItemNumber += 1;
+        }
+    }
+
+    return variantCopy;
+};
+
 const sellIndividualItems = (
     existingVariant: any,
     quantityToSell: number,
     saleId: string,
+    branchId: string,
     selectedItemIds?: string[]
 ) => {
     const variantCopy = { ...existingVariant };
@@ -13,6 +97,15 @@ const sellIndividualItems = (
     const requestedItemIds = hasSelectedItems ? [...selectedItemIds] : [];
     const itemIdsToSell: string[] = [];
     const unavailableItemIds: string[] = [];
+
+    const hasUsableAvailableList = Array.isArray(variantCopy.availableItems) && variantCopy.availableItems.length > 0;
+    if (!hasSelectedItems && !hasUsableAvailableList) {
+        const branchScopedQuantity = getBranchScopedQuantity(existingVariant, branchId);
+        const fallbackVariant = buildFallbackIndividualItems(existingVariant, branchScopedQuantity);
+        variantCopy.individualItems = fallbackVariant.individualItems;
+        variantCopy.availableItems = fallbackVariant.availableItems;
+        variantCopy.soldItems = fallbackVariant.soldItems;
+    }
 
     if (hasSelectedItems) {
         for (const itemId of requestedItemIds) {
@@ -149,7 +242,7 @@ export const applyInventoryMovementToVariant = (
 
     const saleResult = movementType === 'return'
         ? { variant: restockIndividualItems(existingVariant, normalizedQuantity), soldItemIds: undefined as string[] | undefined }
-        : sellIndividualItems(existingVariant, normalizedQuantity, referenceId, selectedItemIds);
+        : sellIndividualItems(existingVariant, normalizedQuantity, referenceId, branchId, selectedItemIds);
 
     const branchStock = { ...(existingVariant?.branchStock || {}) };
     if (branchId && branchId !== 'all') {
