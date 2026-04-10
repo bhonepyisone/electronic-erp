@@ -8,6 +8,24 @@ import { useModal as useEntityModal } from './modals/ModalContext';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 import { auth } from '../firebase';
 import { sendPasswordResetEmail } from 'firebase/auth';
+
+const parseSaleDate = (value: unknown): Date | null => {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
+    const converter = (value as { toDate?: () => Date }).toDate;
+    if (typeof converter === 'function') {
+      const converted = converter();
+      return Number.isNaN(converted.getTime()) ? null : converted;
+    }
+  }
+
+  const parsed = new Date(String(value ?? ''));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
 const CRM: React.FC<{ store: AppStore }> = ({ store }) => {
   const { customers, sales, addCustomer, updateCustomer, deleteCustomer, currentUser } = store;
   const currencyConfig = getCurrencyConfigFromSettings(store.appSettings);
@@ -657,7 +675,7 @@ const CustomerFormModal: React.FC<{
                                         <div key={sale.id} className="flex justify-between items-center text-sm border-b border-slate-200 dark:border-slate-700 pb-2">
                                             <div>
                                                 <p className="font-semibold">Sale #{sale.id.slice(0, 8)}</p>
-                                                <p className="text-xs text-slate-500">{new Date(sale.date).toLocaleDateString()}</p>
+                                                <p className="text-xs text-slate-500">{parseSaleDate(sale.date)?.toLocaleDateString() || 'N/A'}</p>
                                             </div>
                                             <p className="font-semibold">{formatMoney(sale.totalAmount)}</p>
                                         </div>

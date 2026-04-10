@@ -5,6 +5,23 @@ import { Icon } from './icons';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 import toast from 'react-hot-toast';
 
+const parseSaleDate = (value: unknown): Date | null => {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
+    const converter = (value as { toDate?: () => Date }).toDate;
+    if (typeof converter === 'function') {
+      const converted = converter();
+      return Number.isNaN(converted.getTime()) ? null : converted;
+    }
+  }
+
+  const parsed = new Date(String(value ?? ''));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
 /**
  * Return Sale Component
  * 
@@ -307,7 +324,7 @@ const ReturnSale: React.FC<{ store: AppStore }> = ({ store }) => {
                           : 'Walk-in Customer'}
                       </div>
                       <div className="text-xs text-slate-400 dark:text-slate-500">
-                        {new Date(sale.date).toLocaleDateString()} • {sale.items.length} items
+                        {parseSaleDate(sale.date)?.toLocaleDateString() || 'N/A'} • {sale.items.length} items
                       </div>
                     </button>
                   ))}

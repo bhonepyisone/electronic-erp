@@ -9,6 +9,23 @@ import UniversalLoader from './UniversalLoader';
 
 const FinancialChart = React.lazy(() => import('./FinancialChart'));
 
+const parseSaleDate = (value: unknown): Date | null => {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
+    const converter = (value as { toDate?: () => Date }).toDate;
+    if (typeof converter === 'function') {
+      const converted = converter();
+      return Number.isNaN(converted.getTime()) ? null : converted;
+    }
+  }
+
+  const parsed = new Date(String(value ?? ''));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
 const ChartFallback = () => (
     <div className="flex h-72 items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/30">
         <UniversalLoader size="md" label={null} />
@@ -436,7 +453,7 @@ const TrackKanban: React.FC<{ orders: UnifiedOrder[], onUpdateStatus: (id: strin
                                         order.channel === 'POS' ? 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300' :
                                         'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300'
                                     }`}>{order.channel}</span>
-                                    <span className="text-[10px] text-slate-400">{order.date.toLocaleDateString()}</span>
+                                    <span className="text-[10px] text-slate-400">{parseSaleDate(order.date)?.toLocaleDateString() || 'N/A'}</span>
                                 </div>
                                 
                                 <div className="mb-2">
@@ -576,7 +593,7 @@ const TrackList: React.FC<{ orders: UnifiedOrder[], sales: SaleTransaction[], cu
                                 return (
                                 <tr key={order.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
                                     <td className="p-4 font-mono text-xs font-medium text-slate-700 dark:text-slate-300">{order.id}</td>
-                                    <td className="p-4 text-slate-500 whitespace-nowrap">{order.date.toLocaleDateString()}</td>
+                                    <td className="p-4 text-slate-500 whitespace-nowrap">{parseSaleDate(order.date)?.toLocaleDateString() || 'N/A'}</td>
                                     <td className="p-4">
                                         <span className={`text-[10px] font-bold px-2 py-1 rounded uppercase ${
                                             order.channel === 'Shopee' ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300' : 
@@ -881,7 +898,7 @@ const TrackProcessing: React.FC<{ orders: UnifiedOrder[], store: AppStore, curre
                                     <div className="mt-4">
                                         <p className="text-lg font-bold text-slate-900 dark:text-white">{currency}{order.total.toFixed(2)}</p>
                                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                                            {order.date.toLocaleDateString()} • {order.items.split(',').length} items
+                                            {parseSaleDate(order.date)?.toLocaleDateString() || 'N/A'} • {order.items.split(',').length} items
                                         </p>
                                     </div>
                                 </div>

@@ -7,6 +7,23 @@ import { Icon } from './icons';
 import { ConfigProvider, theme } from 'antd';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 
+const parseSaleDate = (value: unknown): Date | null => {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
+    const converter = (value as { toDate?: () => Date }).toDate;
+    if (typeof converter === 'function') {
+      const converted = converter();
+      return Number.isNaN(converted.getTime()) ? null : converted;
+    }
+  }
+
+  const parsed = new Date(String(value ?? ''));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
 const POS: React.FC<{ store: AppStore }> = ({ store }) => {
   const { openModal: openEntityModal } = useEntityModal();
   // Destructure with default for cart to prevent crash if store is initializing or malformed
@@ -516,7 +533,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
         sale.type !== 'Internal Use' &&
         sale.type !== 'Damage'
       )
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      .sort((a, b) => (parseSaleDate(b.date)?.getTime() ?? 0) - (parseSaleDate(a.date)?.getTime() ?? 0));
     
     // Extract unique products from customer's purchase history
     const purchasedProducts = new Map<string, { product: Product; variant: ProductVariant; lastPurchased: Date; totalQuantity: number; totalSpent: number }>();
@@ -524,6 +541,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
     customerSales.forEach(sale => {
       sale.items.forEach(item => {
         const key = `${item.productId}-${item.id}`;
+        const saleDate = parseSaleDate(sale.date) ?? new Date(0);
         
         if (purchasedProducts.has(key)) {
           // Update existing entry
@@ -531,8 +549,8 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
           existing.totalQuantity += item.cartQuantity;
           existing.totalSpent += item.salePrice * item.cartQuantity;
           // Update last purchased date if this is more recent
-          if (new Date(sale.date) > existing.lastPurchased) {
-            existing.lastPurchased = new Date(sale.date);
+          if (saleDate > existing.lastPurchased) {
+            existing.lastPurchased = saleDate;
           }
         } else {
           // Add new entry
@@ -543,7 +561,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
             purchasedProducts.set(key, {
               product,
               variant,
-              lastPurchased: new Date(sale.date),
+              lastPurchased: saleDate,
               totalQuantity: item.cartQuantity,
               totalSpent: item.salePrice * item.cartQuantity
             });
@@ -1612,7 +1630,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
                                <option value="">Unlinked return</option>
                                {eligibleReturnSales.map((sale) => (
                                    <option key={sale.id} value={sale.id}>
-                                       {sale.id} | {new Date(sale.date).toLocaleDateString()} | {formatCurrency(sale.totalAmount, getCurrencyConfigFromSettings(appSettings))}
+                                       {sale.id} | {parseSaleDate(sale.date)?.toLocaleDateString() || 'N/A'} | {formatCurrency(sale.totalAmount, getCurrencyConfigFromSettings(appSettings))}
                                    </option>
                                ))}
                            </select>

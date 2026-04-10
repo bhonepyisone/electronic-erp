@@ -3,6 +3,23 @@
  * Centralized functions for common UI operations
  */
 
+const parseTimestamp = (value: unknown): Date | null => {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
+    const converter = (value as { toDate?: () => Date }).toDate;
+    if (typeof converter === 'function') {
+      const converted = converter();
+      return Number.isNaN(converted.getTime()) ? null : converted;
+    }
+  }
+
+  const parsed = new Date(String(value ?? ''));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
 // Format currency
 export const formatCurrency = (amount: number, currency: string = 'USD'): string => {
   return new Intl.NumberFormat('en-US', {
@@ -13,18 +30,22 @@ export const formatCurrency = (amount: number, currency: string = 'USD'): string
   }).format(amount);
 };
 
-// Format date
-export const formatDate = (date: Date | string): string => {
-  return new Date(date).toLocaleDateString('en-US', {
+// Format date - handles Firebase Timestamp, Date objects, and strings
+export const formatDate = (date: Date | string | unknown): string => {
+  const parsed = parseTimestamp(date);
+  if (!parsed) return 'Invalid Date';
+  return parsed.toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',
     day: 'numeric'
   });
 };
 
-// Format date with time
-export const formatDateTime = (date: Date | string): string => {
-  return new Date(date).toLocaleDateString('en-US', {
+// Format date with time - handles Firebase Timestamp, Date objects, and strings
+export const formatDateTime = (date: Date | string | unknown): string => {
+  const parsed = parseTimestamp(date);
+  if (!parsed) return 'Invalid Date';
+  return parsed.toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -32,6 +53,9 @@ export const formatDateTime = (date: Date | string): string => {
     minute: '2-digit'
   });
 };
+
+// Legacy export for compatibility
+export { parseTimestamp };
 
 // Truncate text
 export const truncateText = (text: string, maxLength: number = 50): string => {
