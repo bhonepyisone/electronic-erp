@@ -50,11 +50,16 @@ const matchesBranchScope = (
     return productMatchesBranch(data, branchId);
   }
 
+  // For non-product collections (like sales), include documents that:
+  // 1. Match the exact branchId
+  // 2. Have no branchId set (undefined/null) - these are legacy documents or cross-branch
+  // 3. Have 'MAIN' branchId when user is on MAIN
   if (branchId === 'MAIN') {
     return data.branchId === 'MAIN' || data.branchId === undefined || data.branchId === null;
   }
 
-  return data.branchId === branchId;
+  // For other branches, also include documents without branchId (they're likely legacy)
+  return data.branchId === branchId || data.branchId === undefined || data.branchId === null;
 };
 
 // Generic subscription handler with error handling and branch filtering
@@ -77,9 +82,12 @@ export const createSubscription = <T>(
     if (branchId && branchId !== 'all') {
       // Product visibility is stock-driven via variant.branchStock as well as top-level
       // branchId, so we keep the query broad and filter in memory for that collection.
-      if (!isProductCollection(collectionName) && branchId !== 'MAIN') {
+      // For other collections, we keep the query broad and filter in memory to include
+      // legacy documents without branchId.
+      if (isProductCollection(collectionName) && branchId !== 'MAIN') {
         conditions.push(where('branchId', '==', branchId));
       }
+      // Non-product collections are filtered in memory to include docs without branchId
     }
     
     if (orderByField) {

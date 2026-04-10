@@ -12,7 +12,7 @@ import { setupGlobalErrorHandlers } from '../utils/errorTracking';
 import { applyTheme, loadThemePreference } from '../utils/themeUtils';
 import { Toaster } from 'react-hot-toast';
 import { fetchProductsOnce, subscribeToProducts } from '../services/firestore/product.service';
-import { subscribeToSales } from '../services/firestore/sales.service';
+import { subscribeToSales, fetchSalesOnce } from '../services/firestore/sales.service';
 import { subscribeToCustomers } from '../services/firestore/customer.service';
 import { subscribeToUsers } from '../services/firestore/user.service';
 import { normalizeUserRole } from '../utils/roleUtils';
@@ -1080,8 +1080,28 @@ const ERPWrapper: React.FC = () => {
       return;
     }
 
+    let didReceiveRealtimeSales = false;
+
+    // Bootstrap sales data before realtime listener settles (same pattern as products)
+    void (async () => {
+      try {
+        const bootstrapSales = await fetchSalesOnce('date', 'desc', store.currentBranchId);
+        if (!didReceiveRealtimeSales && bootstrapSales.length > 0) {
+          const processedItems = bootstrapSales.map(item => ({
+            ...item,
+            date: item.date instanceof Date ? item.date : (item.date as any)?.toDate ? (item.date as any).toDate() : item.date || new Date()
+          }));
+          console.log('📦 Bootstrapped', processedItems.length, 'sales before realtime listener settled');
+          store.setSales(processedItems);
+        }
+      } catch (error) {
+        console.error('Initial sales bootstrap failed:', error);
+      }
+    })();
+
     const unsubSales = subscribeToSales(
       (items) => {
+        didReceiveRealtimeSales = true;
         const processedItems = items.map(item => ({
           ...item,
           date: item.date instanceof Date ? item.date : (item.date as any)?.toDate ? (item.date as any).toDate() : item.date || new Date()
