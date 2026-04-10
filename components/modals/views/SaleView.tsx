@@ -66,6 +66,34 @@ export const SaleView: React.FC<SaleViewProps> = ({ saleId }) => {
     );
   }
 
+  const parseSaleDate = (value: unknown): Date | null => {
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? null : value;
+    }
+
+    if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
+      const converter = (value as { toDate?: () => Date }).toDate;
+      if (typeof converter === 'function') {
+        const converted = converter();
+        return Number.isNaN(converted.getTime()) ? null : converted;
+      }
+    }
+
+    const parsed = new Date(String(value ?? ''));
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  };
+
+  const getStatusColor = (status?: string) => {
+    switch (status) {
+      case 'Delivered': return 'text-green-600';
+      case 'Shipped': return 'text-indigo-600';
+      case 'Cancelled': return 'text-red-600';
+      case 'Returned': return 'text-orange-600';
+      case 'Processing': return 'text-blue-600';
+      default: return 'text-yellow-600';
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -79,17 +107,39 @@ export const SaleView: React.FC<SaleViewProps> = ({ saleId }) => {
             <div>
               <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Date</label>
               <p className="text-slate-900 dark:text-slate-100">
-                {sale.timestamp ? new Date(sale.timestamp).toLocaleString() : 'N/A'}
+                {sale.date ? parseSaleDate(sale.date)?.toLocaleString() : 'N/A'}
               </p>
             </div>
             <div>
-              <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Status</label>
-              <p className={`text-slate-900 dark:text-slate-100 font-medium capitalize ${
-                sale.status === 'completed' ? 'text-green-600' : 'text-yellow-600'
-              }`}>
-                {sale.status || 'pending'}
+              <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Type</label>
+              <p className="text-slate-900 dark:text-slate-100 capitalize">
+                {sale.type || 'Sale'}
               </p>
             </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Fulfillment Status</label>
+              <p className={`text-slate-900 dark:text-slate-100 font-medium capitalize ${getStatusColor(sale.fulfillmentStatus)}`}>
+                {sale.fulfillmentStatus || 'Pending'}
+              </p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Customer</label>
+              <p className="text-slate-900 dark:text-slate-100">
+                {sale.customerName || 'Walk-in Customer'}
+              </p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Payment Method</label>
+              <p className="text-slate-900 dark:text-slate-100">
+                {sale.paymentMethod || 'N/A'}
+              </p>
+            </div>
+            {sale.channel && (
+              <div>
+                <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Channel</label>
+                <p className="text-slate-900 dark:text-slate-100">{sale.channel}</p>
+              </div>
+            )}
           </div>
         </div>
 
@@ -103,9 +153,35 @@ export const SaleView: React.FC<SaleViewProps> = ({ saleId }) => {
               </p>
             </div>
             <div>
+              <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Subtotal</label>
+              <p className="text-slate-900 dark:text-slate-100">
+                ₱{(sale.subtotal || 0).toFixed(2)}
+              </p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Tax</label>
+              <p className="text-slate-900 dark:text-slate-100">
+                ₱{(sale.tax || 0).toFixed(2)}
+              </p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Discount</label>
+              <p className="text-slate-900 dark:text-slate-100">
+                {sale.discount?.type === 'percentage' 
+                  ? `${sale.discount.value}%` 
+                  : `₱${sale.discount?.value?.toFixed(2) || '0.00'}`}
+              </p>
+            </div>
+            <div>
               <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Items Sold</label>
               <p className="text-slate-900 dark:text-slate-100">{sale.items?.length || 0} items</p>
             </div>
+            {sale.notes && (
+              <div>
+                <label className="block text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">Notes</label>
+                <p className="text-slate-900 dark:text-slate-100">{sale.notes}</p>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -117,9 +193,12 @@ export const SaleView: React.FC<SaleViewProps> = ({ saleId }) => {
             <ul className="space-y-2">
               {sale.items.map((item, index) => (
                 <li key={index} className="flex justify-between py-2 border-b border-slate-200 dark:border-slate-600 last:border-b-0">
-                  <span className="text-slate-700 dark:text-slate-300">{item.name}</span>
+                  <div>
+                    <span className="text-slate-700 dark:text-slate-300">{item.productName || item.name}</span>
+                    {item.sku && <span className="text-xs text-slate-500 ml-2">SKU: {item.sku}</span>}
+                  </div>
                   <span className="text-slate-900 dark:text-slate-100">
-                    {item.quantity} × ₱{item.price?.toFixed(2) || '0.00'} = ₱{((item.quantity || 0) * (item.price || 0)).toFixed(2)}
+                    {item.cartQuantity || item.quantity || 1} × ₱{(item.salePrice || item.price || 0).toFixed(2)} = ₱{((item.cartQuantity || item.quantity || 1) * (item.salePrice || item.price || 0)).toFixed(2)}
                   </span>
                 </li>
               ))}
@@ -130,7 +209,7 @@ export const SaleView: React.FC<SaleViewProps> = ({ saleId }) => {
 
       <div className="pt-4 border-t border-slate-200 dark:border-slate-700">
         <div className="text-sm text-slate-500 dark:text-slate-400">
-          Processed by: {sale.userId || 'Unknown'}
+          Processed by: {sale.staffName || sale.staffId || 'Unknown'}
         </div>
       </div>
     </div>

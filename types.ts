@@ -1,5 +1,5 @@
 
-export type ViewType = 'dashboard' | 'inventory' | 'pos' | 'financials' | 'taxReporting' | 'crm' | 'dm' | 'task' | 'userManagement' | 'settings' | 'aftersales' | 'audit' | 'credit' | 'track' | 'public' | 'stockControl' | 'hrm' | 'chat';
+export type ViewType = 'dashboard' | 'inventory' | 'pos' | 'financials' | 'taxReporting' | 'crm' | 'dm' | 'task' | 'userManagement' | 'settings' | 'aftersales' | 'audit' | 'credit' | 'track' | 'public' | 'stockControl' | 'hrm' | 'chat' | 'invoices';
 
 export type UserRole = 'super-admin' | 'admin' | 'business-owner' | 'manager' | 'staff' | 'customer';
 export type BranchScopeType = 'global' | 'branch';

@@ -61,6 +61,7 @@ const loadStockControl = () => import('./StockControl');
 const loadHRM = () => import('./HRM');
 const loadChat = () => import('./Chat');
 const loadAIAssistant = () => import('./AIAssistant');
+const loadInvoiceRecords = () => import('./InvoiceRecords');
 
 const Dashboard = React.lazy(loadDashboard);
 const Inventory = React.lazy(loadInventory);
@@ -80,6 +81,7 @@ const StockControl = React.lazy(loadStockControl);
 const HRM = React.lazy(loadHRM);
 const Chat = React.lazy(loadChat);
 const AIAssistant = React.lazy(loadAIAssistant);
+const InvoiceRecords = React.lazy(loadInvoiceRecords);
 
 const viewPrefetchers: Partial<Record<ViewType, () => Promise<unknown>>> = {
   dashboard: loadDashboard,
@@ -558,6 +560,16 @@ const TrackContainer = React.memo(() => {
   } as Partial<AppStore>)));
 
   return <Track store={trackStore as AppStore} />;
+});
+
+const InvoiceRecordsContainer = React.memo(() => {
+  const invoiceRecordsStore = useAppStore(useShallow((state: AppStore) => ({
+    sales: state.sales,
+    appSettings: state.appSettings,
+    companyInfo: state.companyInfo,
+  } as Partial<AppStore>)));
+
+  return <InvoiceRecords store={invoiceRecordsStore as AppStore} />;
 });
 
 const getPrimaryBranchIdForUser = (user: User): string => user.branchId || user.branchIds?.[0] || 'MAIN';
@@ -1792,6 +1804,8 @@ const ERPWrapper: React.FC = () => {
           return <HRM store={store} />;
         case 'chat':
           return <Chat store={store} />;
+        case 'invoices':
+          return <InvoiceRecordsContainer />;
         default:
           return <DashboardContainer setCurrentView={setCurrentView} />;
       }

@@ -4,6 +4,23 @@ import type { SaleTransaction, CompanyInfo, AppStore } from '../types';
 import LazyBarcode from './barcode/LazyBarcode';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 
+const parseDate = (value: unknown): Date => {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? new Date() : value;
+  }
+
+  if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
+    const converter = (value as { toDate?: () => Date }).toDate;
+    if (typeof converter === 'function') {
+      const converted = converter();
+      return Number.isNaN(converted.getTime()) ? new Date() : converted;
+    }
+  }
+
+  const parsed = new Date(String(value ?? ''));
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+};
+
 const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo, store: AppStore }> = ({ transaction, companyInfo, store }) => {
   const { appSettings } = store;
   const { 
@@ -77,8 +94,8 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
     const displayEmail = companyInfo.email || '';
     const displayCashier = showStaffName && transaction.staffName ? transaction.staffName : '';
     const displayCustomer = transaction.customerName || 'Walk-in Customer';
-    const displayDate = transaction.date.toLocaleDateString();
-    const displayTime = transaction.date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const displayDate = parseDate(transaction.date).toLocaleDateString();
+    const displayTime = parseDate(transaction.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const isFinalPage = pageIndex === itemPages.length - 1;
     const placeholderRows = Array.from({ length: Math.max(0, itemsPerPage - pageItems.length) });
 
@@ -683,8 +700,8 @@ const Invoice: React.FC<{ transaction: SaleTransaction, companyInfo: CompanyInfo
               <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', fontSize: isA4 ? '8pt' : bodySize, marginTop: '0.5mm' }}>
                 <div>Invoice #: {transaction.id}</div>
                 {transaction.originalSaleId && <div>Original Sale: {transaction.originalSaleId}</div>}
-                <div>Date: {transaction.date.toLocaleDateString()}</div>
-                <div>Time: {transaction.date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
+                <div>Date: {parseDate(transaction.date).toLocaleDateString()}</div>
+                <div>Time: {parseDate(transaction.date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
                 {showStaffName && transaction.staffName && <div>Cashier: {transaction.staffName.split(' ')[0]}</div>}
               </div>
             </div>

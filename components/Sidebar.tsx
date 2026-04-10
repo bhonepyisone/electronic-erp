@@ -178,6 +178,7 @@ const Sidebar: React.FC<SidebarProps> = ({ currentView, setCurrentView, store, i
         <NavItem viewName="credit" label="Credit / Debt" icon={<Icon name="credit" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         <NavItem viewName="track" label="Track" icon={<Icon name="track" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         <NavItem viewName="aftersales" label="Aftersales" icon={<Icon name="aftersales" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
+        <NavItem viewName="invoices" label="Invoice Records" icon={<Icon name="file-text" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
         
         {canAccessBusinessTools && (
          <NavItem viewName="crm" label="CRM" icon={<Icon name="crm" size={20} />} currentView={currentView} setCurrentView={setCurrentView} isCollapsed={isCollapsed} />
