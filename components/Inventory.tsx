@@ -2527,7 +2527,10 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 const archivedVariants = product.variants.map(v => ({
                     ...v,
                     quantity: 0,
-                    branchStock: {}
+                    branchStock: {},
+                    individualItems: [],
+                    availableItems: [],
+                    soldItems: []
                 }));
                 await updateProduct({
                     ...product,
@@ -3780,7 +3783,10 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                                                 const archivedVariants = record.variants.map(v => ({
                                                                     ...v,
                                                                     quantity: 0,
-                                                                    branchStock: {}
+                                                                    branchStock: {},
+                                                                    individualItems: [],
+                                                                    availableItems: [],
+                                                                    soldItems: []
                                                                 }));
                                                                 await updateProduct({
                                                                     ...record,
