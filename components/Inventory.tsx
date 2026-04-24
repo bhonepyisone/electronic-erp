@@ -3772,7 +3772,7 @@ addToPrintQueue({
                                                                 resolution: variant.resolution || '',
                                                                 touchscreen: variant.touchscreen ? 'Touch' : '',
                                                                 condition: record.condition || '',
-                                                                retailPrice: variant.salePrice || 0
+                                                                price: variant.salePrice || 0
                                                             });
                                                             alert(`Added "${record.name}" to print queue`);
                                                         } else {

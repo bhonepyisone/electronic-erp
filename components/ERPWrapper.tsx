@@ -208,7 +208,7 @@ const compactVariantForCache = (variant: ProductVariant): ProductVariant => ({
   jitEnabled: variant.jitEnabled,
   lastRestockDate: variant.lastRestockDate,
   supplierLeadTime: variant.supplierLeadTime,
-  retailPrice: variant.retailPrice || variant.salePrice,
+  price: variant.price,
   qty: variant.qty,
 });
 

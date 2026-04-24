@@ -517,7 +517,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             resolution: normalizeLabelField(specSource.resolution),
             touchscreen: specSource.touchscreen ? 'Touch' : '',
 condition: normalizeLabelField(resolvedItem?.condition || formData.condition || ''),
-            retailPrice: variant.salePrice || 0
+            price: variant.salePrice || 0
         };
     };
 
