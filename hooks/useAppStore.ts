@@ -163,32 +163,51 @@ const generateIndividualItemsForVariant = (variant: any, quantity: number) => {
 // Helper function to update individual item tracking when quantity changes
 const updateIndividualItemsForVariant = (existingVariant: any, newQuantity: number) => {
     const baseIdentifier = existingVariant.barcode || existingVariant.sku || existingVariant.id;
-    
-    // Start with existing individual items
     const individualItems = [...(existingVariant.individualItems || [])];
-    const availableItems = [...(existingVariant.availableItems || [])];
-    const soldItems = [...(existingVariant.soldItems || [])];
-    
-    // Get highest current item number to continue from there
+    const soldItemIds = new Set(
+        (existingVariant.soldItems || []).filter((itemId: unknown): itemId is string => typeof itemId === 'string' && itemId.length > 0)
+    );
+    const availableItems: string[] = [];
+    const normalizedSoldItems: string[] = [];
+
+    for (const item of individualItems) {
+        const itemId = typeof item?.id === 'string' ? item.id : '';
+        if (!itemId) {
+            continue;
+        }
+
+        if (item?.sold || soldItemIds.has(itemId)) {
+            item.sold = true;
+            normalizedSoldItems.push(itemId);
+        } else {
+            item.sold = false;
+            availableItems.push(itemId);
+        }
+    }
+
     let nextItemNumber = 1;
     if (individualItems.length > 0) {
-        // Find the highest number in existing items
         const itemNumbers = individualItems.map(item => {
-            const match = item.barcode.match(/-(\d+)$/);
-            return match ? parseInt(match[1]) : 0;
+            const itemId = typeof item?.id === 'string' ? item.id : '';
+            const idMatch = itemId.match(/-(\d+)$/);
+            if (idMatch) {
+                return parseInt(idMatch[1], 10);
+            }
+
+            const barcode = typeof item?.barcode === 'string' ? item.barcode : '';
+            const barcodeMatch = barcode.match(/-(\d+)$/);
+            return barcodeMatch ? parseInt(barcodeMatch[1], 10) : 0;
         }).filter(num => num > 0);
-        
+
         if (itemNumbers.length > 0) {
             nextItemNumber = Math.max(...itemNumbers) + 1;
         }
     }
-    
-    // Add new items if quantity increased
-    for (let i = individualItems.length; i < newQuantity; i++) {
+
+    while (availableItems.length < newQuantity) {
         const itemId = `${existingVariant.id}-item-${nextItemNumber}`;
         const itemBarcode = `${baseIdentifier}-${nextItemNumber}`;
-        
-        individualItems.push({
+        const newItem = {
             id: itemId,
             barcode: itemBarcode,
             productStatus: existingVariant.productStatus,
@@ -234,37 +253,28 @@ const updateIndividualItemsForVariant = (existingVariant: any, newQuantity: numb
             location: existingVariant.location,
             condition: existingVariant.condition,
             notes: existingVariant.notes
-        });
-        
+        };
+
+        individualItems.push(newItem);
         availableItems.push(itemId);
         nextItemNumber++;
     }
-    
-    // Remove items if quantity decreased (only remove unsold items)
-    if (newQuantity < individualItems.length) {
-        // Count how many items to remove
-        const itemsToRemove = individualItems.length - newQuantity;
-        let removedCount = 0;
-        
-        // Filter from the end, removing only unsold items
-        for (let i = individualItems.length - 1; i >= 0 && removedCount < itemsToRemove; i--) {
-            if (!individualItems[i].sold) {
-                const removedId = individualItems[i].id;
-                // Remove from individualItems
-                individualItems.splice(i, 1);
-                
-                // Remove from availableItems
-                const availableIndex = availableItems.indexOf(removedId);
-                if (availableIndex !== -1) {
-                    availableItems.splice(availableIndex, 1);
-                }
-                
-                removedCount++;
-            }
+
+    while (availableItems.length > newQuantity) {
+        const removedId = availableItems.pop();
+        if (!removedId) {
+            break;
+        }
+
+        const removableIndex = individualItems.findIndex((item) => item?.id === removedId && !item?.sold);
+        if (removableIndex !== -1) {
+            individualItems.splice(removableIndex, 1);
         }
     }
-    
+
     if (baseIdentifier) {
+        const seenBarcodes = new Set<string>();
+
         for (const item of individualItems) {
             const itemId = typeof item?.id === 'string' ? item.id : '';
             const expectedSuffixMatch = itemId.match(/-(\d+)$/);
@@ -272,9 +282,14 @@ const updateIndividualItemsForVariant = (existingVariant: any, newQuantity: numb
             const expectedBarcode = expectedSuffix ? `${baseIdentifier}-${expectedSuffix}` : '';
             const currentBarcode = typeof item?.barcode === 'string' ? item.barcode.trim() : '';
             const looksAutoGenerated = !currentBarcode || currentBarcode.startsWith(`${baseIdentifier}-`);
+            const isDuplicateAutoGenerated = currentBarcode ? seenBarcodes.has(currentBarcode) && looksAutoGenerated : false;
 
-            if (expectedBarcode && looksAutoGenerated) {
+            if (expectedBarcode && (looksAutoGenerated || isDuplicateAutoGenerated)) {
                 item.barcode = expectedBarcode;
+            }
+
+            if (typeof item?.barcode === 'string' && item.barcode.trim()) {
+                seenBarcodes.add(item.barcode.trim());
             }
         }
     }
@@ -282,7 +297,7 @@ const updateIndividualItemsForVariant = (existingVariant: any, newQuantity: numb
     return {
         individualItems,
         availableItems,
-        soldItems
+        soldItems: normalizedSoldItems
     };
 };
 
@@ -476,6 +491,45 @@ const resolveInventoryWriteBranchId = (currentBranchId: string | undefined, bran
     }
 
     return branches?.find((branch) => branch.id && branch.id !== 'all')?.id || 'MAIN';
+};
+
+const cleanFirestoreValue = (value: any): any => {
+    if (value === undefined) {
+        return undefined;
+    }
+
+    if (value === null) {
+        return null;
+    }
+
+    if (Array.isArray(value)) {
+        return value
+            .map((item) => cleanFirestoreValue(item))
+            .filter((item) => item !== undefined);
+    }
+
+    if (typeof value !== 'object') {
+        return value;
+    }
+
+    if (value instanceof Date) {
+        return value;
+    }
+
+    if (typeof value.toDate === 'function' || typeof value.isEqual === 'function') {
+        return value;
+    }
+
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) {
+        return value;
+    }
+
+    return Object.fromEntries(
+        Object.entries(value)
+            .map(([key, innerValue]) => [key, cleanFirestoreValue(innerValue)])
+            .filter(([, innerValue]) => innerValue !== undefined)
+    );
 };
 
 // Default configuration fallback
@@ -1082,7 +1136,27 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
         set({ products: uniqueProducts, productsSyncStatus: 'ready' });
     },
     setProductsSyncStatus: (productsSyncStatus) => set({ productsSyncStatus }),
-    setSales: (sales) => set({ sales }),
+    setSales: (sales) => {
+      const normalizeDate = (value: unknown): Date => {
+        if (value instanceof Date) return Number.isNaN(value.getTime()) ? new Date() : value;
+        if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
+          const converter = (value as { toDate?: () => Date }).toDate;
+          if (typeof converter === 'function') {
+            const converted = converter();
+            return Number.isNaN(converted.getTime()) ? new Date() : converted;
+          }
+        }
+        if (value === null || value === undefined || value === '') return new Date();
+        const parsed = new Date(String(value));
+        return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+      };
+      
+      const normalizedSales = sales.map(sale => ({
+        ...sale,
+        date: normalizeDate((sale as Record<string, unknown>).date)
+      }));
+      set({ sales: normalizedSales });
+    },
     setCustomers: (customers) => set({ customers }),
     setUsers: (users) => set({ users }),
     setInventoryLogs: (inventoryLogs) => set({ inventoryLogs }),
@@ -1268,17 +1342,45 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             
             // Get the authenticated user's UID
             const userId = userCredential.user.uid;
-            
-            // Check if 2FA is enabled for this user by calling the Cloud Function
-            const create2FALoginSession = await getCallableFunction('create2FALoginSession');
-            
+
             try {
-                const sessionResult: any = await create2FALoginSession({
-                    userId: userId
-                });
-                
-                // If 2FA is required, we need to handle the 2FA flow
-                if (sessionResult.data.requiresTwoFA) {
+                const tokenResult = await userCredential.user.getIdTokenResult();
+                const claims = (tokenResult.claims || {}) as Record<string, unknown>;
+                let userData: (Partial<User> & { twoFactorSetup?: { enabled?: boolean } }) | undefined;
+                let twoFactorEnabled: boolean | undefined;
+
+                if (typeof claims.twoFactorEnabled === 'boolean') {
+                    twoFactorEnabled = claims.twoFactorEnabled;
+                } else {
+                    const userDoc = await getDoc(doc(db, 'users', userId));
+                    userData = userDoc.exists() ? userDoc.data() as Partial<User> & { twoFactorSetup?: { enabled?: boolean } } : undefined;
+                    twoFactorEnabled =
+                        userData?.twoFactorEnabled === true ||
+                        userData?.twoFactorSetup?.enabled === true;
+                }
+
+                if (twoFactorEnabled) {
+                    const create2FALoginSession = await getCallableFunction('create2FALoginSession');
+                    const sessionResult: any = await create2FALoginSession({
+                        userId: userId
+                    });
+
+                    if (!userData) {
+                        const userDoc = await getDoc(doc(db, 'users', userId));
+                        userData = userDoc.exists() ? userDoc.data() as Partial<User> & { twoFactorSetup?: { enabled?: boolean } } : undefined;
+                    }
+
+                    const pendingUser: User = {
+                        id: userId,
+                        name: userData?.name || userCredential.user.displayName || username,
+                        username: userData?.username || (username.includes('@') ? username.split('@')[0] : username),
+                        email: userData?.email || userCredential.user.email || (username.includes('@') ? username : undefined),
+                        role: userData?.role || 'staff',
+                        branchId: userData?.branchId,
+                        branchIds: userData?.branchIds,
+                        branchScopeType: userData?.branchScopeType
+                    };
+
                     // Store session info in the app state for 2FA verification
                     // DO NOT set currentUser - let ERPWrapper handle user profile loading
                     set({ 
@@ -1286,52 +1388,34 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                     });
                     
                     // Return a special value to indicate 2FA is required
-                    return { requires2FA: true, user: null, sessionId: sessionResult.data.sessionId, success: true };
+                    return { requires2FA: true, user: pendingUser, sessionId: sessionResult.data.sessionId, success: true };
                 }
+
+                const claimRole = getClaimRole(claims as AuthClaims);
+                const provisionalUser: User = {
+                    id: userId,
+                    name: userData?.name || userCredential.user.displayName || username,
+                    username: userData?.username || (username.includes('@') ? username.split('@')[0] : username),
+                    email: userData?.email || userCredential.user.email || (username.includes('@') ? username : undefined),
+                    role: userData?.role || claimRole || 'staff',
+                    branchId: userData?.branchId || (typeof claims.branchId === 'string' ? claims.branchId : undefined),
+                    branchIds: userData?.branchIds || (Array.isArray(claims.branchIds) ? claims.branchIds.filter((value): value is string => typeof value === 'string') : undefined),
+                    branchScopeType: userData?.branchScopeType || (claims.branchScopeType === 'global' || claims.branchScopeType === 'branch' ? claims.branchScopeType : undefined)
+                };
+
+                set({
+                    currentUser: provisionalUser,
+                    currentBranchId: getStartupBranchIdForUser(provisionalUser)
+                });
             } catch (sessionError) {
-                console.error('Error checking 2FA status:', sessionError);
+                console.error('Error checking 2FA requirement during login:', sessionError);
                 // If there's an error checking 2FA status, continue with normal login
             }
             
-            // Firebase Auth succeeded - resolve immediately.
-            // Seed the resolved user into the store immediately when possible so ERP startup
-            // does not need to wait for a second hydration pass before loading products.
-            try {
-                const userDoc = await getDoc(doc(db, 'users', userId));
-                if (userDoc.exists()) {
-                    const resolvedUser = { id: userId, ...userDoc.data() } as User;
-                    const startupBranchId = getStartupBranchIdForUser(resolvedUser);
-                    set({
-                        currentUser: resolvedUser,
-                        currentBranchId: startupBranchId,
-                    });
-
-                    if (resolvedUser.role !== 'customer') {
-                        set({ productsSyncStatus: 'loading' });
-                        void fetchProductsOnce(startupBranchId)
-                            .then((products) => {
-                                const currentState = get();
-                                if (currentState.currentUser?.id !== resolvedUser.id) {
-                                    return;
-                                }
-
-                                currentState.setProducts(products);
-                            })
-                            .catch((prefetchError) => {
-                                console.error('Login product prefetch failed:', prefetchError);
-                                if (get().currentUser?.id === resolvedUser.id && get().productsSyncStatus === 'loading') {
-                                    set({ productsSyncStatus: 'idle' });
-                                }
-                            });
-                    }
-                }
-            } catch (profileError) {
-                console.error('Error preloading user profile during login:', profileError);
-            }
-
-            // User profile loading, role resolution, and customer routing are also handled by onAuthStateChanged in ERPWrapper.
-            console.log('Firebase Auth successful, login resolved immediately');
-            return { success: true, user: null };
+            // Let the auth listener own user hydration and ERP bootstrap so the login button
+            // is not blocked on extra Firestore reads or product prefetch work.
+            console.log('Firebase Auth successful, deferring profile hydration to auth bootstrap');
+            return { success: true, user: get().currentUser ?? null };
         } catch (error: any) {
             console.error("Login failed", error);
             // Provide more specific error messages
@@ -2167,6 +2251,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
         const total = rawTotal * signMultiplier;
         const tax = 0;
         const totalCost = Math.round(cart.reduce((sum, item) => sum + (item.costPrice || 0) * item.cartQuantity, 0) * 100) / 100 * signMultiplier;
+        const saleBranchId = resolveInventoryWriteBranchId(get().currentBranchId, get().branches);
         
         // Generate sale ID before async operation to avoid "pending" issue
         const saleId = generateSaleId();
@@ -2190,7 +2275,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
             customerEmail: customerId ? get().customers.find(c => c.id === customerId)?.email || null : null,
             staffId: staffId || '',
             staffName: get().users.find(u => u.id === staffId)?.name || 'Staff',
-            branchId: get().currentBranchId,
+            branchId: saleBranchId,
             notes,
             channel: channel || 'POS',
             fulfillmentStatus: fulfillmentStatus || 'Delivered',
@@ -2207,7 +2292,7 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                 try {
                     console.log('💾 Attempting to save sale to Firestore...');
                     const batch = writeBatch(db);
-                    const currentBranchId = get().currentBranchId;
+                    const currentBranchId = saleBranchId;
                     const allowNegativeStock = get().appSettings.inventory.enableNegativeStock;
                     const existingCustomer = customerId ? get().customers.find(customer => customer.id === customerId) : undefined;
                 
@@ -2291,7 +2376,8 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                         };
 
                         updatedProducts.set(resolvedProductId, nextProduct);
-                        batch.update(doc(db, 'products', resolvedProductId), { variants });
+                        const cleanedVariants = JSON.parse(JSON.stringify(variants));
+                        batch.update(doc(db, 'products', resolvedProductId), { variants: cleanedVariants });
                     }
 
                     const normalizedCart = cart.map((item) => {
@@ -2311,13 +2397,13 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
                     });
 
                     // Clean the sale object to remove undefined values before sending to Firestore
-                    const cleanedSaleObj = JSON.parse(JSON.stringify({
+                    const cleanedSaleObj = cleanFirestoreValue({
                         ...newSaleObj,
                         date: Timestamp.fromDate(newSaleObj.date),
                         items: normalizedCart,
                         splitPayments: splitPayments || [],
                         tip: tip || null
-                    }));
+                    });
 
                     console.log('🧹 Cleaned sale object for Firestore:', cleanedSaleObj);
 
@@ -2621,10 +2707,10 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
 
             try {
                 const batch = writeBatch(db);
-                batch.set(doc(db, 'sales', saleId), JSON.parse(JSON.stringify({
+                batch.set(doc(db, 'sales', saleId), cleanFirestoreValue({
                     ...debtPaymentSale,
                     date: Timestamp.fromDate(paymentDate)
-                })));
+                }));
 
                 batch.update(doc(db, 'customers', customerId), {
                     creditBalance: Math.max(0, (customer.creditBalance || 0) - normalizedAmount)
@@ -4108,4 +4194,3 @@ export const useAppStore = create<AppStoreWithSync>((set, get) => ({    currentU
         );
     },
 }));
-

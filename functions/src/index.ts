@@ -454,7 +454,8 @@ export const syncUserClaims = onDocumentUpdated('users/{userId}', async (event) 
             beforeData?.role !== afterData?.role ||
             beforeData?.branchId !== afterData?.branchId ||
             beforeData?.branchScopeType !== afterData?.branchScopeType ||
-            JSON.stringify(beforeData?.branchIds || []) !== JSON.stringify(afterData?.branchIds || [])
+            JSON.stringify(beforeData?.branchIds || []) !== JSON.stringify(afterData?.branchIds || []) ||
+            beforeData?.twoFactorEnabled !== afterData?.twoFactorEnabled
         ) {
             const branchScope = normalizeBranchScopeForRole(
                 afterData?.role,
@@ -462,7 +463,7 @@ export const syncUserClaims = onDocumentUpdated('users/{userId}', async (event) 
                 afterData?.branchScopeType,
                 afterData?.branchIds
             );
-            const claims = buildClaimsFromRole(afterData?.role, branchScope);
+            const claims = buildClaimsFromRole(afterData?.role, branchScope, afterData?.twoFactorEnabled === true);
             
             await admin.auth().setCustomUserClaims(userId, claims);
             
@@ -515,7 +516,7 @@ export const createUser = onCall(async (request) => {
             disabled: false
         });
         
-        const claims = buildClaimsFromRole(targetRole, branchScope);
+        const claims = buildClaimsFromRole(targetRole, branchScope, false);
         
         await admin.auth().setCustomUserClaims(userRecord.uid, claims);
         
@@ -586,7 +587,7 @@ export const createInitialSuperAdmin = onCall(async (request) => {
             disabled: false
         });
         
-        const claims = buildClaimsFromRole('super-admin');
+        const claims = buildClaimsFromRole('super-admin', undefined, false);
         
         await admin.auth().setCustomUserClaims(userRecord.uid, claims);
         
@@ -641,7 +642,7 @@ export const syncAllUserClaims = onCall(async (request) => {
                 userData?.branchScopeType,
                 userData?.branchIds
             );
-            const claims = buildClaimsFromRole(userData?.role, branchScope);
+            const claims = buildClaimsFromRole(userData?.role, branchScope, userData?.twoFactorEnabled === true);
             
             await admin.auth().setCustomUserClaims(userId, claims);
             
@@ -695,7 +696,7 @@ export const updateUserClaims = onCall(async (request) => {
             branchIds || userData?.branchIds
         );
         
-        const claims = buildClaimsFromRole(effectiveRole, branchScope);
+        const claims = buildClaimsFromRole(effectiveRole, branchScope, userData?.twoFactorEnabled === true);
         
         await admin.auth().setCustomUserClaims(userId, claims);
         
@@ -1218,7 +1219,7 @@ function normalizeBranchScopeForRole(
     };
 }
 
-function buildClaimsFromRole(role: string | undefined, branchScopeInput?: BranchScope | string): any {
+function buildClaimsFromRole(role: string | undefined, branchScopeInput?: BranchScope | string, twoFactorEnabled: boolean = false): any {
     let claims: any = {};
     const normalizedBranchScope = typeof branchScopeInput === 'string' || branchScopeInput === undefined
         ? normalizeBranchScopeForRole(role, branchScopeInput)
@@ -1286,6 +1287,8 @@ function buildClaimsFromRole(role: string | undefined, branchScopeInput?: Branch
     if (normalizedBranchScope.branchId) {
         claims.branchId = normalizedBranchScope.branchId;
     }
+
+    claims.twoFactorEnabled = twoFactorEnabled;
     
     return claims;
 }
@@ -1392,7 +1395,7 @@ export const setCustomerClaim = onCall(async (request) => {
     }
 
     try {
-        await admin.auth().setCustomUserClaims(uid, buildClaimsFromRole('customer'));
+    await admin.auth().setCustomUserClaims(uid, buildClaimsFromRole('customer', undefined, false));
         return { success: true, message: 'Customer claim set successfully' };
     } catch (error: any) {
         console.error('Error setting customer claim:', error);

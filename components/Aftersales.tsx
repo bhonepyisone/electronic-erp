@@ -3,6 +3,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import type { AppStore, CartItem } from '../types';
 import { Table, Tag } from 'antd';
 import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
+import { formatFirebaseDate, parseFirebaseDate } from '../utils/dateUtils';
 
 interface SoldItem extends CartItem {
     transactionId: string;
@@ -17,14 +18,6 @@ interface SoldItem extends CartItem {
 
 const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
     const { sales, products } = store;
-    const getSafeDate = (value: unknown): Date => {
-        if (value instanceof Date) return value;
-        if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
-            return (value as { toDate: () => Date }).toDate();
-        }
-        const parsed = new Date(value as string | number | Date);
-        return Number.isNaN(parsed.getTime()) ? new Date(0) : parsed;
-    };
     
     // Debug sales data
     useEffect(() => {
@@ -72,7 +65,7 @@ const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
         (sales || []).forEach(sale => {
             if (sale.type === 'Sale' && sale.fulfillmentStatus === 'Delivered' && Array.isArray(sale.items)) { // Only track actual sales that are delivered
                 sale.items.forEach(item => {
-                    const expiry = calculateExpiry(getSafeDate(sale.date), item.warranty);
+                    const expiry = calculateExpiry(parseFirebaseDate(sale.date), item.warranty);
                     let status: SoldItem['warrantyStatus'] = 'None';
                     let daysRemaining: number | undefined = undefined;
                     
@@ -88,7 +81,7 @@ const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
                     items.push({
                         ...item,
                         transactionId: sale.id,
-                        saleDate: getSafeDate(sale.date),
+                        saleDate: parseFirebaseDate(sale.date),
                         customerName: sale.customerName,
                         customerId: sale.customerId,
                         warrantyExpiry: expiry,
@@ -170,7 +163,7 @@ const Aftersales: React.FC<{ store: AppStore }> = ({ store }) => {
                     key: 'saleInfo',
                     render: (_, record) => (
                         <div>
-                            <div className="font-medium">{new Date(record.saleDate).toLocaleDateString()}</div>
+                            <div className="font-medium">{formatFirebaseDate(record.saleDate)}</div>
                             <div className="text-xs text-slate-500 dark:text-slate-400">Invoice: #{record.transactionId}</div>
                             <div className="text-xs text-indigo-600 dark:text-indigo-400">{record.customerName || 'Walk-in'}</div>
                         </div>

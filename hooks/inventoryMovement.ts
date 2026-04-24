@@ -1,10 +1,30 @@
 const buildFallbackIndividualItems = (existingVariant: any, itemCount: number) => {
+    const existingSoldItemIds = new Set(
+        (existingVariant.soldItems || [])
+            .filter((itemId: unknown): itemId is string => typeof itemId === 'string' && itemId.length > 0)
+    );
     const variantCopy = {
         ...existingVariant,
         individualItems: Array.isArray(existingVariant.individualItems) ? [...existingVariant.individualItems] : [],
-        availableItems: Array.isArray(existingVariant.availableItems) ? [...existingVariant.availableItems] : [],
-        soldItems: Array.isArray(existingVariant.soldItems) ? [...existingVariant.soldItems] : []
+        availableItems: [] as string[],
+        soldItems: [] as string[]
     };
+
+    for (const item of variantCopy.individualItems) {
+        const itemId = typeof item?.id === 'string' ? item.id : '';
+        if (!itemId) {
+            continue;
+        }
+
+        if (item?.sold || existingSoldItemIds.has(itemId)) {
+            item.sold = true;
+            variantCopy.soldItems.push(itemId);
+            continue;
+        }
+
+        item.sold = false;
+        variantCopy.availableItems.push(itemId);
+    }
 
     const baseIdentifier = existingVariant.barcode || existingVariant.sku || existingVariant.id;
 
@@ -18,7 +38,11 @@ const buildFallbackIndividualItems = (existingVariant: any, itemCount: number) =
     let nextItemNumber = existingNumbers.length > 0 ? Math.max(...existingNumbers) + 1 : 1;
 
     const normalizedQuantity = Math.max(0, Number(existingVariant.quantity) || 0);
-    const targetCount = Math.max(itemCount, normalizedQuantity);
+    const targetAvailableCount = Math.max(itemCount, normalizedQuantity);
+    const targetCount = Math.max(
+        variantCopy.individualItems.length,
+        targetAvailableCount + variantCopy.soldItems.length
+    );
 
     if (variantCopy.individualItems.length < targetCount) {
         for (let i = variantCopy.individualItems.length; i < targetCount; i++) {
@@ -97,10 +121,17 @@ const sellIndividualItems = (
     const requestedItemIds = hasSelectedItems ? [...selectedItemIds] : [];
     const itemIdsToSell: string[] = [];
     const unavailableItemIds: string[] = [];
+    const branchScopedQuantity = getBranchScopedQuantity(existingVariant, branchId);
 
     const hasUsableAvailableList = Array.isArray(variantCopy.availableItems) && variantCopy.availableItems.length > 0;
-    if (!hasSelectedItems && !hasUsableAvailableList) {
-        const branchScopedQuantity = getBranchScopedQuantity(existingVariant, branchId);
+    const shouldRebuildAvailableItems =
+        !hasSelectedItems
+        && (
+            !hasUsableAvailableList
+            || variantCopy.availableItems.length < branchScopedQuantity
+        );
+
+    if (shouldRebuildAvailableItems) {
         const fallbackVariant = buildFallbackIndividualItems(existingVariant, branchScopedQuantity);
         variantCopy.individualItems = fallbackVariant.individualItems;
         variantCopy.availableItems = fallbackVariant.availableItems;

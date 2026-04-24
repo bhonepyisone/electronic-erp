@@ -3,6 +3,7 @@ import type { AppStore, HistoryLog, User } from '../types';
 import { Table, Button, Tag, Input, Select, DatePicker } from 'antd';
 import type { TableProps } from 'antd';
 import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
+import { parseFirebaseDate, formatFirebaseDate } from '../utils/dateUtils';
 
 interface UserActivityMonitoringProps {
   store: AppStore;
@@ -39,19 +40,19 @@ const UserActivityMonitoring: React.FC<UserActivityMonitoringProps> = ({ store, 
       
       let matchesDate = true;
       if (startDate) {
-        matchesDate = matchesDate && new Date(log.date) >= new Date(startDate);
+        matchesDate = matchesDate && parseFirebaseDate(log.date) >= new Date(startDate);
       }
       if (endDate) {
         const end = new Date(endDate);
         end.setHours(23, 59, 59, 999);
-        matchesDate = matchesDate && new Date(log.date) <= end;
+        matchesDate = matchesDate && parseFirebaseDate(log.date) <= end;
       }
 
       const matchesUser = selectedUser === 'All' || log.user === selectedUser;
       const matchesAction = selectedAction === 'All' || log.action === selectedAction;
 
       return matchesSearch && matchesDate && matchesUser && matchesAction;
-    }).sort((a, b) => b.date.getTime() - a.date.getTime()); // Sort by date descending
+    }).sort((a, b) => parseFirebaseDate(b.date).getTime() - parseFirebaseDate(a.date).getTime()); // Sort by date descending
   }, [historyLogs, searchTerm, startDate, endDate, selectedUser, selectedAction]);
 
   const handleExportCSV = () => {
@@ -73,8 +74,8 @@ const UserActivityMonitoring: React.FC<UserActivityMonitoringProps> = ({ store, 
     const headers = ['Log ID', 'Date', 'Time', 'User', 'Action', 'Details'];
     const rows = filteredLogs.map(log => [
       log.id,
-      log.date.toLocaleDateString(),
-      log.date.toLocaleTimeString(),
+      formatFirebaseDate(log.date),
+      parseFirebaseDate(log.date).toLocaleTimeString(),
       log.user,
       log.action,
       log.details || ''
@@ -186,7 +187,7 @@ const UserActivityMonitoring: React.FC<UserActivityMonitoringProps> = ({ store, 
               <p className="text-2xl font-bold text-slate-900 dark:text-white">
                 {historyLogs.filter(log => {
                   const today = new Date();
-                  const logDate = new Date(log.date);
+                  const logDate = parseFirebaseDate(log.date);
                   return logDate.toDateString() === today.toDateString();
                 }).length}
               </p>
@@ -337,8 +338,8 @@ const UserActivityMonitoring: React.FC<UserActivityMonitoringProps> = ({ store, 
               key: 'date',
               render: (date: Date) => (
                 <div className="whitespace-nowrap text-slate-600 dark:text-slate-400">
-                  <div className="font-medium text-slate-900 dark:text-slate-200">{new Date(date).toLocaleDateString()}</div>
-                  <div className="text-xs">{new Date(date).toLocaleTimeString()}</div>
+                  <div className="font-medium text-slate-900 dark:text-slate-200">{formatFirebaseDate(date)}</div>
+                  <div className="text-xs">{parseFirebaseDate(date).toLocaleTimeString()}</div>
                 </div>
               ),
             }, {

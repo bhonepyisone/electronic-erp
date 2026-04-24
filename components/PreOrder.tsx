@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAppStore } from '../hooks/useAppStore';
 import type { PreOrder as PreOrderType, PreOrderItem, Product, Customer } from '../types';
 import { preorderValidation, preorderCalculations, preorderStatusChecks, preorderFormatting } from '../utils/preorderUtils';
+import { parseFirebaseDate, formatFirebaseDate } from '../utils/dateUtils';
 import { ChevronDown, Plus, Trash2, DollarSign, Clock, CheckCircle, XCircle } from 'lucide-react';
 import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 
@@ -573,12 +574,12 @@ export default function PreOrder() {
                             <h3 className="font-bold text-slate-800 mb-2">Payment History</h3>
                             <div className="space-y-2">
                                 {[...selectedPreOrder.paymentHistory]
-                                    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                                    .sort((a, b) => parseFirebaseDate(b.date).getTime() - parseFirebaseDate(a.date).getTime())
                                     .map((payment, idx) => (
                                     <div key={idx} className="bg-slate-50 p-3 rounded-lg flex justify-between items-center">
                                         <div>
                                             <p className="font-semibold text-sm">${payment.amount.toFixed(2)}</p>
-                                            <p className="text-xs text-slate-600">{payment.paymentMethod} - {new Date(payment.date).toLocaleDateString()}</p>
+                                            <p className="text-xs text-slate-600">{payment.paymentMethod} - {formatFirebaseDate(payment.date)}</p>
                                         </div>
                                         <span className="text-xs px-2 py-1 bg-green-100 text-green-800 rounded">
                                             {preorderFormatting.formatPaymentStatus(payment.status)}

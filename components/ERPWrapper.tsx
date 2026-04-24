@@ -208,7 +208,7 @@ const compactVariantForCache = (variant: ProductVariant): ProductVariant => ({
   jitEnabled: variant.jitEnabled,
   lastRestockDate: variant.lastRestockDate,
   supplierLeadTime: variant.supplierLeadTime,
-  price: variant.price,
+  retailPrice: variant.retailPrice || variant.salePrice,
   qty: variant.qty,
 });
 
@@ -750,18 +750,20 @@ const ERPWrapper: React.FC = () => {
           setUserFetchLoading(false);
 
           let resolvedUser: User = provisionalUser;
-          try {
-            console.log('🔍 Attempting to hydrate user from Firestore with ID:', user.uid);
-            const userDoc = await getUserById(user.uid);
+          if (!storeUser) {
+            try {
+              console.log('🔍 Attempting to hydrate user from Firestore with ID:', user.uid);
+              const userDoc = await getUserById(user.uid);
 
-            if (userDoc) {
-              resolvedUser = {
-                id: user.uid,
-                ...userDoc
-              } as User;
+              if (userDoc) {
+                resolvedUser = {
+                  id: user.uid,
+                  ...userDoc
+                } as User;
+              }
+            } catch (error) {
+              console.error('💥 Error hydrating user from Firestore:', error);
             }
-          } catch (error) {
-            console.error('💥 Error hydrating user from Firestore:', error);
           }
 
           if (isDisposed) {
@@ -1053,6 +1055,20 @@ const ERPWrapper: React.FC = () => {
       (items) => {
         const activeUsers = items.filter(user => user.status !== 'Deleted');
         store.setUsers(activeUsers);
+
+        const refreshedCurrentUser = activeUsers.find(user => user.id === store.currentUser?.id);
+        if (refreshedCurrentUser) {
+          const currentState = useAppStore.getState() as AppStore;
+          const nextScopedBranchId = getInitialBranchIdForUser(refreshedCurrentUser);
+          const shouldLockScopedBranch = shouldForceScopedBranch(refreshedCurrentUser);
+
+          useAppStore.setState({
+            currentUser: refreshedCurrentUser,
+            currentBranchId: shouldLockScopedBranch
+              ? nextScopedBranchId
+              : currentState.currentBranchId || nextScopedBranchId
+          });
+        }
       },
       (err) => {
         console.error("Users Sync Error", err);

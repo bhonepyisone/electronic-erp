@@ -27,10 +27,16 @@ export default defineConfig(({ mode }) => {
         ]
       },
       build: {
-        chunkSizeWarningLimit: 700,
+        // exceljs is intentionally lazy-loaded for inventory import/export workflows.
+        // Its standalone chunk is large, but it does not impact the initial app shell.
+        chunkSizeWarningLimit: 1000,
         rollupOptions: {
           output: {
             manualChunks(id) {
+              if (id.includes('exceljs')) {
+                return 'exceljs';
+              }
+
               if (useSafeDefaultChunking) {
                 return undefined;
               }

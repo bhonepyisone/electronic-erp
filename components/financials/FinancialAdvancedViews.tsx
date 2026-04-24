@@ -4,6 +4,7 @@ import { Table, Button, Tag } from 'antd';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell } from 'recharts';
 import { convertCurrency, formatCurrencyByCode } from '../../utils/currencyUtils';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../../utils/currencyFormatter';
+import { parseFirebaseDate, formatFirebaseDate } from '../../utils/dateUtils';
 import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from '../CompactFilterBar';
 import SegmentedStatusFilter from '../SegmentedStatusFilter';
 
@@ -450,7 +451,7 @@ export const BudgetAnalysisView: React.FC<{ store: AppStore }> = ({ store }) => 
         
         // Convert sales amounts to selected currency
         const filteredSales = sales
-            .filter(s => new Date(s.date) >= start && new Date(s.date) <= end)
+            .filter(s => parseFirebaseDate(s.date) >= start && parseFirebaseDate(s.date) <= end)
             .map(sale => ({
                 ...sale,
                 totalAmount: convertCurrency(sale.totalAmount, baseCurrency, selectedCurrency, currencyRates),
@@ -460,7 +461,7 @@ export const BudgetAnalysisView: React.FC<{ store: AppStore }> = ({ store }) => 
         
         // Convert expense amounts to selected currency
         const filteredExpenses = expenses
-            .filter(e => new Date(e.date) >= start && new Date(e.date) <= end)
+            .filter(e => parseFirebaseDate(expense.date) >= start && parseFirebaseDate(expense.date) <= end)
             .map(expense => ({
                 ...expense,
                 amount: convertCurrency(expense.amount, baseCurrency, selectedCurrency, currencyRates)
@@ -1056,7 +1057,7 @@ export const CashFlowForecastingView: React.FC<{ store: AppStore }> = ({ store }
         
         // Convert sales amounts to selected currency
         const filteredSales = sales
-            .filter(s => new Date(s.date) >= start && new Date(s.date) <= end)
+            .filter(s => parseFirebaseDate(s.date) >= start && parseFirebaseDate(s.date) <= end)
             .map(sale => ({
                 ...sale,
                 totalAmount: convertCurrency(sale.totalAmount, baseCurrency, selectedCurrency, currencyRates),
@@ -1066,7 +1067,7 @@ export const CashFlowForecastingView: React.FC<{ store: AppStore }> = ({ store }
         
         // Convert expense amounts to selected currency
         const filteredExpenses = expenses
-            .filter(e => new Date(e.date) >= start && new Date(e.date) <= end)
+            .filter(e => parseFirebaseDate(expense.date) >= start && parseFirebaseDate(expense.date) <= end)
             .map(expense => ({
                 ...expense,
                 amount: convertCurrency(expense.amount, baseCurrency, selectedCurrency, currencyRates)
@@ -1449,7 +1450,7 @@ export const InvestorReportingView: React.FC<{ store: AppStore }> = ({ store }) 
         
         // Convert sales amounts to selected currency
         const filteredSales = sales
-            .filter(s => new Date(s.date) >= start && new Date(s.date) <= end)
+            .filter(s => parseFirebaseDate(s.date) >= start && parseFirebaseDate(s.date) <= end)
             .map(sale => ({
                 ...sale,
                 totalAmount: convertCurrency(sale.totalAmount, baseCurrency, selectedCurrency, currencyRates),
@@ -1459,7 +1460,7 @@ export const InvestorReportingView: React.FC<{ store: AppStore }> = ({ store }) 
         
         // Convert expense amounts to selected currency
         const filteredExpenses = expenses
-            .filter(e => new Date(e.date) >= start && new Date(e.date) <= end)
+            .filter(e => parseFirebaseDate(expense.date) >= start && parseFirebaseDate(expense.date) <= end)
             .map(expense => ({
                 ...expense,
                 amount: convertCurrency(expense.amount, baseCurrency, selectedCurrency, currencyRates)
@@ -1893,7 +1894,7 @@ export const FinancialRatiosView: React.FC<{ store: AppStore }> = ({ store }) =>
         
         // Convert sales amounts to selected currency
         const filteredSales = sales
-            .filter(s => new Date(s.date) >= start && new Date(s.date) <= end)
+            .filter(s => parseFirebaseDate(s.date) >= start && parseFirebaseDate(s.date) <= end)
             .map(sale => ({
                 ...sale,
                 totalAmount: convertCurrency(sale.totalAmount, baseCurrency, selectedCurrency, currencyRates),
@@ -1903,7 +1904,7 @@ export const FinancialRatiosView: React.FC<{ store: AppStore }> = ({ store }) =>
         
         // Convert expense amounts to selected currency
         const filteredExpenses = expenses
-            .filter(e => new Date(e.date) >= start && new Date(e.date) <= end)
+            .filter(e => parseFirebaseDate(expense.date) >= start && parseFirebaseDate(expense.date) <= end)
             .map(expense => ({
                 ...expense,
                 amount: convertCurrency(expense.amount, baseCurrency, selectedCurrency, currencyRates)
@@ -2302,7 +2303,7 @@ export const ScenarioPlanningView: React.FC<{ store: AppStore }> = ({ store }) =
         
         // Convert sales amounts to selected currency
         const filteredSales = sales
-            .filter(s => new Date(s.date) >= start && new Date(s.date) <= end)
+            .filter(s => parseFirebaseDate(s.date) >= start && parseFirebaseDate(s.date) <= end)
             .map(sale => ({
                 ...sale,
                 totalAmount: convertCurrency(sale.totalAmount, baseCurrency, selectedCurrency, currencyRates),
@@ -2312,7 +2313,7 @@ export const ScenarioPlanningView: React.FC<{ store: AppStore }> = ({ store }) =
         
         // Convert expense amounts to selected currency
         const filteredExpenses = expenses
-            .filter(e => new Date(e.date) >= start && new Date(e.date) <= end)
+            .filter(e => parseFirebaseDate(expense.date) >= start && parseFirebaseDate(expense.date) <= end)
             .map(expense => ({
                 ...expense,
                 amount: convertCurrency(expense.amount, baseCurrency, selectedCurrency, currencyRates)
@@ -2713,7 +2714,7 @@ export const ComplianceReportingView: React.FC<{ store: AppStore }> = ({ store }
         
         // Convert sales amounts to selected currency
         const filteredSales = sales
-            .filter(s => new Date(s.date) >= start && new Date(s.date) <= end)
+            .filter(s => parseFirebaseDate(s.date) >= start && parseFirebaseDate(s.date) <= end)
             .map(sale => ({
                 ...sale,
                 totalAmount: convertCurrency(sale.totalAmount, baseCurrency, selectedCurrency, currencyRates),
@@ -2723,7 +2724,7 @@ export const ComplianceReportingView: React.FC<{ store: AppStore }> = ({ store }
         
         // Convert expense amounts to selected currency
         const filteredExpenses = expenses
-            .filter(e => new Date(e.date) >= start && new Date(e.date) <= end)
+            .filter(e => parseFirebaseDate(expense.date) >= start && parseFirebaseDate(expense.date) <= end)
             .map(expense => ({
                 ...expense,
                 amount: convertCurrency(expense.amount, baseCurrency, selectedCurrency, currencyRates)

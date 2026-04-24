@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import type { AppStore, Product, ProductVariant, PurchaseOrderItem } from '../../types';
 import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from '../CompactFilterBar';
 import { formatCurrency as formatCurrencyNew, getCurrencyConfigFromSettings } from '../../utils/currencyFormatter';
+import { parseFirebaseDate, formatFirebaseDate } from '../../utils/dateUtils';
 import { Icon } from '../icons';
 import UniversalLoader from '../UniversalLoader';
 
@@ -448,7 +449,7 @@ const DemandForecastingView: React.FC<{ store: AppStore }> = ({ store }) => {
                 // Get sales history for this variant
                 const variantSales = sales
                     .filter(sale => sale.items.some(item => item.id === variant.id))
-                    .sort((a, b) => a.date.getTime() - b.date.getTime());
+                    .sort((a, b) => parseFirebaseDate(a.date).getTime() - parseFirebaseDate(b.date).getTime());
                 
                 if (variantSales.length === 0) return;
                 
@@ -466,7 +467,7 @@ const DemandForecastingView: React.FC<{ store: AppStore }> = ({ store }) => {
                     });
                     
                     // Group by month for seasonal analysis
-                    const monthKey = `${sale.date.getFullYear()}-${sale.date.getMonth()}`;
+                    const monthKey = `${parseFirebaseDate(sale.date).getFullYear()}-${parseFirebaseDate(sale.date).getMonth()}`;
                     monthlySales[monthKey] = (monthlySales[monthKey] || 0) + quantity;
                 });
                 

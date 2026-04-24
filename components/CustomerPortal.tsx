@@ -8,6 +8,7 @@ import CompactTabs from './CompactTabs';
 import { useAppStore } from '../hooks/useAppStore';
 import type { CustomerPortalUser, SaleTransaction } from '../types';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import { formatFirebaseDate } from '../utils/dateUtils';
 import UniversalLoader from './UniversalLoader';
 
 interface CustomerPortalProps {
@@ -570,7 +571,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onLogout }) => {
                                             <div className="flex justify-between items-start">
                                                 <div>
                                                     <p className="font-medium dark:text-slate-100">Order #{order.id.slice(0, 8)}</p>
-                                                    <p className="text-sm text-slate-500 dark:text-slate-400">{new Date(order.date).toLocaleDateString()}</p>
+                                                    <p className="text-sm text-slate-500 dark:text-slate-400">{formatFirebaseDate(order.date)}</p>
                                                 </div>
                                                 <div className="text-right">
                                                     <p className="font-semibold dark:text-slate-100">{formatMoney(order.totalAmount)}</p>
@@ -639,7 +640,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onLogout }) => {
                                         <div key={order.id} className="flex justify-between items-center py-3 border-b border-slate-200 dark:border-slate-700 last:border-0">
                                             <div>
                                                 <p className="font-medium dark:text-slate-100">Order #{order.id.slice(0, 8)}</p>
-                                                <p className="text-sm text-slate-500 dark:text-slate-400">{new Date(order.date).toLocaleDateString()}</p>
+                                                <p className="text-sm text-slate-500 dark:text-slate-400">{formatFirebaseDate(order.date)}</p>
                                             </div>
                                             <p className="font-semibold dark:text-slate-100">{formatMoney(order.totalAmount)}</p>
                                         </div>

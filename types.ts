@@ -789,7 +789,7 @@ export interface ProductVariant {
     bodyBPhoto?: string;
     bodyCPhoto?: string;
     bodyDPhoto?: string;
-    price?: number; // convenience field (maps to sale price in UI/import)
+    retailPrice?: number; // Retail price (same as salePrice, for UI/import compatibility)
     qty?: number; // convenience field (maps to quantity in UI/import)
     costPrice: number;
     salePrice: number;
@@ -864,7 +864,7 @@ export interface ProductVariant {
         soldDate?: Date;  // When this individual item was sold
         saleId?: string;  // ID of the sale transaction that sold this item
         location?: string;  // Physical location of this individual item
-        condition?: string;  // Condition of the item (for refurbished items)
+        condition?: 'New' | 'Used';  // Condition of the item (for refurbished items)
         notes?: string;
     }>;
     availableItems?: string[];  // List of IDs for items currently available in stock
@@ -1320,6 +1320,9 @@ export interface PrintQueueItem {
     ram?: string;
     storage?: string;
     cpu?: string;
+    gpu?: string;
+    resolution?: string;
+    touchscreen?: string;
     condition?: string;
     price?: number;
 }

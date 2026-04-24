@@ -25,8 +25,18 @@ const Login: React.FC<{ onEnterPublic: () => void }> = ({ onEnterPublic }) => {
     const [mousePosition, setMousePosition] = useState({ x: 0, y: 0 });
     const [registrationSuccess, setRegistrationSuccess] = useState(false);
     const cardRef = useRef<HTMLDivElement>(null);
+    const erpShellPreloadedRef = useRef(false);
     const navigate = useNavigate();
     const location = useLocation();
+
+    const warmErpShell = () => {
+        if (erpShellPreloadedRef.current) {
+            return;
+        }
+
+        erpShellPreloadedRef.current = true;
+        void preloadErpShell();
+    };
     
     // Check for registration success in navigation state
     useEffect(() => {
@@ -35,6 +45,16 @@ const Login: React.FC<{ onEnterPublic: () => void }> = ({ onEnterPublic }) => {
             setTimeout(() => setRegistrationSuccess(false), 5000);
         }
     }, [location.state]);
+
+    useEffect(() => {
+        const preloadTimer = window.setTimeout(() => {
+            warmErpShell();
+        }, 250);
+
+        return () => {
+            window.clearTimeout(preloadTimer);
+        };
+    }, []);
     
     const store = useAppStore();
     const { companyInfo, currentUser } = store;
@@ -90,22 +110,19 @@ const Login: React.FC<{ onEnterPublic: () => void }> = ({ onEnterPublic }) => {
         try {
             const result = await store.login(username, password);
 
-            if (!result.success) {
-                if (result.requires2FA && result.user) {
-                    setAuthenticatedUser(result.user);
-                    setRequires2FA(true);
-                } else {
-                    setError(result.error || 'Invalid email or password');
-                }
-            } else {
-                // Redirect based on user role
-                if (result.isCustomer) {
-                    navigate('/portal');
-                } else {
-                    void preloadErpShell();
-                    navigate('/erp/dashboard');
-                }
+            if (result.requires2FA && result.user) {
+                setAuthenticatedUser(result.user);
+                setRequires2FA(true);
+                return;
             }
+
+            if (!result.success) {
+                setError(result.error || 'Invalid email or password');
+                return;
+            }
+
+            warmErpShell();
+            navigate(result.user?.role === 'customer' ? '/portal' : '/erp/dashboard');
 
         } catch {
             setError('Invalid email or password');
@@ -320,6 +337,7 @@ const Login: React.FC<{ onEnterPublic: () => void }> = ({ onEnterPublic }) => {
                                             type={showPassword ? "text" : "password"}
                                             value={password} 
                                             onChange={(e) => setPassword(e.target.value)}
+                                            onFocus={warmErpShell}
                                             className="input-field w-full px-4 py-3 pr-12 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
                                             placeholder="Enter password"
                                             required
@@ -336,6 +354,8 @@ const Login: React.FC<{ onEnterPublic: () => void }> = ({ onEnterPublic }) => {
 
                                 <button 
                                     type="submit" 
+                                    onMouseEnter={warmErpShell}
+                                    onFocus={warmErpShell}
                                     disabled={isLoading}
                                     className={`login-signin-btn w-full py-3 flex justify-center items-center gap-2 ${isLoading ? 'opacity-70 cursor-not-allowed' : ''}`}
                                 >

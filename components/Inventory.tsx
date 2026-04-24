@@ -14,6 +14,7 @@ import { formatCurrency as formatCurrencyNew, getCurrencyConfigFromSettings } fr
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import LazyBarcode, { ensureBarcodeComponentLoaded, preloadBarcode } from './barcode/LazyBarcode';
 import { PRODUCT_IMPORT_TEMPLATE_COLUMNS, PRODUCT_IMPORT_TEMPLATE_HEADERS } from '../utils/productImportTemplate';
+import { parseFirebaseDate, formatFirebaseDate } from '../utils/dateUtils';
 
 const ProductProfileModal = React.lazy(() => import('./ProductProfileModal'));
 const PurchaseOrderModal = React.lazy(() => import('./inventory/PurchaseOrderModal'));
@@ -200,7 +201,7 @@ const excelCellToString = (value: unknown): string => {
 };
 
 const readImportTableFromXlsx = async (file: File): Promise<string[][]> => {
-    const excelJsModule = await import('exceljs');
+    const excelJsModule = await import('exceljs/dist/exceljs.bare.min.js');
     const ExcelJS = excelJsModule.default ?? excelJsModule;
     const workbook = new ExcelJS.Workbook();
     const buffer = await file.arrayBuffer();
@@ -2348,8 +2349,8 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
         }, 0);
         
         // Calculate sales period in days
-        const firstSaleDate = new Date(Math.min(...productSales.map(s => s.date.getTime())));
-        const lastSaleDate = new Date(Math.max(...productSales.map(s => s.date.getTime())));
+        const firstSaleDate = new Date(Math.min(...productSales.map(s => parseFirebaseDate(s.date).getTime())));
+        const lastSaleDate = new Date(Math.max(...productSales.map(s => parseFirebaseDate(s.date).getTime())));
         const salesPeriodDays = Math.ceil((lastSaleDate.getTime() - firstSaleDate.getTime()) / (1000 * 60 * 60 * 24));
         
         if (salesPeriodDays === 0) return appSettings.inventory.lowStockThreshold;
@@ -2811,7 +2812,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 }))
                 .filter((branch, index, all) => branch.id && all.findIndex((candidate) => candidate.id === branch.id) === index);
 
-            const excelJsModule = await import('exceljs');
+            const excelJsModule = await import('exceljs/dist/exceljs.bare.min.js');
             const ExcelJS = excelJsModule.default ?? excelJsModule;
             const workbook = new ExcelJS.Workbook();
             workbook.creator = 'JM505 ERP';
@@ -3746,10 +3747,15 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                                     onClick={() => {
                                                         if (record.variants && record.variants.length > 0) {
                                                             const variant = record.variants[0];
-                                                            const specs = record.specs || '';
-                                                            const ramMatch = specs.match(/RAM[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*RAM)/i);
-                                                            const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
-                                                            const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
+                                                            const ram = [
+                                                                variant.ramSlot1,
+                                                                variant.ramSlot2,
+                                                                variant.ramSlot3,
+                                                                variant.ramSlot4,
+                                                            ]
+                                                                .map((slot) => slot?.trim())
+                                                                .filter(Boolean)
+                                                                .join(' + ');
 
                                                             addToPrintQueue({
                                                                 productName: record.name,
@@ -3759,9 +3765,12 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                                                 specs: record.specs || '',
                                                                 brand: record.brand || '',
                                                                 model: record.model || '',
-                                                                ram: ramMatch ? ramMatch[1].trim() : (record.canUpgradeRAM ? 'Upgradable' : ''),
-                                                                storage: storageMatch ? storageMatch[1].trim() : (record.canUpgradeSSD ? 'Upgradable' : ''),
-                                                                cpu: cpuMatch ? cpuMatch[1].trim() : '',
+                                                                ram,
+                                                                storage: variant.storage || '',
+                                                                cpu: variant.processor || '',
+                                                                gpu: variant.graphicsGpu || '',
+                                                                resolution: variant.resolution || '',
+                                                                touchscreen: variant.touchscreen ? 'Touch' : '',
                                                                 condition: record.condition || '',
                                                                 price: variant.salePrice || 0
                                                             });
@@ -4123,8 +4132,8 @@ const LowStockAlertsView: React.FC<{ store: AppStore }> = ({ store }) => {
                         }, 0);
                         
                         // Calculate sales period in days
-                        const firstSaleDate = new Date(Math.min(...variantSales.map(s => s.date.getTime())));
-                        const lastSaleDate = new Date(Math.max(...variantSales.map(s => s.date.getTime())));
+                        const firstSaleDate = new Date(Math.min(...variantSales.map(s => parseFirebaseDate(s.date).getTime())));
+                        const lastSaleDate = new Date(Math.max(...variantSales.map(s => parseFirebaseDate(s.date).getTime())));
                         const salesPeriodDays = Math.ceil((lastSaleDate.getTime() - firstSaleDate.getTime()) / (1000 * 60 * 60 * 24));
                         
                         if (salesPeriodDays > 0) {
@@ -4225,8 +4234,8 @@ const LowStockAlertsView: React.FC<{ store: AppStore }> = ({ store }) => {
                                 .reduce((itemSum, item) => itemSum + item.cartQuantity, 0);
                         }, 0);
                         
-                        const firstSaleDate = new Date(Math.min(...variantSales.map(s => s.date.getTime())));
-                        const lastSaleDate = new Date(Math.max(...variantSales.map(s => s.date.getTime())));
+                        const firstSaleDate = new Date(Math.min(...variantSales.map(s => parseFirebaseDate(s.date).getTime())));
+                        const lastSaleDate = new Date(Math.max(...variantSales.map(s => parseFirebaseDate(s.date).getTime())));
                         const salesPeriodDays = Math.ceil((lastSaleDate.getTime() - firstSaleDate.getTime()) / (1000 * 60 * 60 * 24));
                         
                         if (salesPeriodDays > 0) {
@@ -5989,13 +5998,13 @@ const ProductDetail: React.FC<{ product: Product, productLogs: InventoryLog[], o
                         <thead className="bg-slate-50 dark:bg-slate-700/50"><tr><th className="p-3">Date</th><th className="p-3">Variant</th><th className="p-3">Branch</th><th className="p-3">Type</th><th className="p-3 text-center">Change</th><th className="p-3">Notes</th></tr></thead>
                         <tbody>
                         {[...productLogs]
-                            .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                            .sort((a, b) => parseFirebaseDate(b.date).getTime() - parseFirebaseDate(a.date).getTime())
                             .map(log => {
                             const variant = product.variants.find(v => v.id === log.variantId);
                             const branchName = store.branches.find(b => b.id === log.branchId)?.name || 'Unknown';
                             return (
                                 <tr key={log.id} className="border-b dark:border-slate-700">
-                                    <td className="p-3">{log.date.toLocaleString()}</td>
+                                    <td className="p-3">{formatFirebaseDate(log.date)}</td>
                                     <td className="p-3">{variant?.name || 'N/A'} ({variant?.sku})</td>
                                     <td className="p-3 text-xs text-slate-500">{branchName}</td>
                                     <td className="p-3">{log.type}</td>
@@ -6042,7 +6051,7 @@ const StockHistoryView: React.FC<{ store: AppStore }> = ({ store }) => {
                  variantSku: variant?.sku || '',
                  branchName: branch?.name || 'Unknown'
              };
-        }).sort((a, b) => b.date.getTime() - a.date.getTime());
+        }).sort((a, b) => parseFirebaseDate(b.date).getTime() - parseFirebaseDate(a.date).getTime());
     }, [inventoryLogs, products, branches, currentBranchId]);
     
     // Memoized filtered logs
@@ -6084,7 +6093,7 @@ const StockHistoryView: React.FC<{ store: AppStore }> = ({ store }) => {
                     <tbody>
                         {filteredLogs.length > 0 ? filteredLogs.map(log => (
                              <tr key={log.id} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                <td className="p-4 whitespace-nowrap text-slate-600 dark:text-slate-400">{log.date.toLocaleString()}</td>
+                                <td className="p-4 whitespace-nowrap text-slate-600 dark:text-slate-400">{formatFirebaseDate(log.date)}</td>
                                 <td className="p-4">
                                     <div className="font-medium text-slate-900 dark:text-white">{log.productName}</div>
                                     <div className="text-xs text-slate-500 dark:text-slate-400">{log.variantName}</div>
@@ -6145,6 +6154,22 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
         return cleanRam || cleanStorage || '';
     };
 
+    const buildSpecLines = (item: PrintQueueItem) => {
+        const lineOne: string[] = [];
+        const lineTwo: string[] = [];
+
+        if (item.condition) lineOne.push(cleanSpec(item.condition));
+        if (item.cpu) lineOne.push(cleanSpec(item.cpu, ['cpu', 'processor']));
+        if (item.gpu) lineOne.push(cleanSpec(item.gpu, ['gpu', 'graphics']));
+
+        const ramStorage = formatRamStorage(item.ram, item.storage);
+        if (ramStorage) lineTwo.push(ramStorage);
+        if (item.resolution) lineTwo.push(cleanSpec(item.resolution));
+        if (item.touchscreen) lineTwo.push(cleanSpec(item.touchscreen));
+
+        return [lineOne.join(' • ').trim(), lineTwo.join(' • ').trim()].filter(Boolean);
+    };
+
     const buildLabelTitle = (item: PrintQueueItem) => {
         const title = [item.brand, item.model]
             .filter(Boolean)
@@ -6152,14 +6177,6 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
             .replace(/\s+/g, ' ')
             .trim();
         return title || item.productName;
-    };
-
-    const buildSpecLine = (item: PrintQueueItem) => {
-        const parts: string[] = [];
-        if (item.cpu) parts.push(cleanSpec(item.cpu));
-        const ramStorage = formatRamStorage(item.ram, item.storage);
-        if (ramStorage) parts.push(ramStorage);
-        return parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
     };
 
     const renderBarcodeSvgMarkup = useCallback(async (value: string) => {
@@ -6229,14 +6246,16 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                     const labelMarkup = await Promise.all(
                         page.map(async (item) => {
                             const labelTitle = escapeHtml(buildLabelTitle(item));
-                            const specLine = escapeHtml(buildSpecLine(item));
+                            const specLines = buildSpecLines(item)
+                                .map((line) => `<div class="label-spec-line">${escapeHtml(line)}</div>`)
+                                .join('');
                             const barcodeText = escapeHtml(item.barcode || 'N/A');
                             const barcodeSvg = await renderBarcodeSvgMarkup(item.barcode || 'N/A');
 
                             return `
                                 <div class="label-item">
                                     <div class="label-title">${labelTitle}</div>
-                                    <div class="label-specs">${specLine}</div>
+                                    <div class="label-specs">${specLines}</div>
                                     <div class="label-barcode">
                                         ${barcodeSvg}
                                         <span class="label-barcode-number">${barcodeText}</span>
@@ -6325,8 +6344,15 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                         }
                         .label-specs {
                             width: 100%;
+                            display: flex;
+                            flex-direction: column;
+                            align-items: center;
+                            gap: 0.4mm;
+                        }
+                        .label-spec-line {
+                            width: 100%;
                             text-align: center;
-                            font-size: 9px;
+                            font-size: 8px;
                             white-space: nowrap;
                             overflow: hidden;
                             text-overflow: ellipsis;
@@ -6377,7 +6403,7 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
         }
     }, [
         buildLabelTitle,
-        buildSpecLine,
+        buildSpecLines,
         isPreparingPrint,
         labelPages,
         pageContentHeightMm,
@@ -6449,7 +6475,7 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                     const contentHeightMm = cellHeightMm - (LABEL_CELL_INNER_PADDING_MM * 2);
 
                     const title = truncateForWidth(buildLabelTitle(item), contentWidthMm, 10);
-                    const specLine = truncateForWidth(buildSpecLine(item), contentWidthMm, 9);
+                    const specLines = buildSpecLines(item).slice(0, 2).map((line) => truncateForWidth(line, contentWidthMm, 8));
                     const barcodeText = item.barcode || 'N/A';
 
                     doc.setFont('helvetica', 'bold');
@@ -6457,8 +6483,10 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                     doc.text(title, contentX + (contentWidthMm / 2), contentY + 4, { align: 'center', baseline: 'top' });
 
                     doc.setFont('helvetica', 'normal');
-                    doc.setFontSize(9);
-                    doc.text(specLine, contentX + (contentWidthMm / 2), contentY + 9, { align: 'center', baseline: 'top' });
+                    doc.setFontSize(8);
+                    specLines.forEach((line, specIndex) => {
+                        doc.text(line, contentX + (contentWidthMm / 2), contentY + 9 + (specIndex * 3.4), { align: 'center', baseline: 'top' });
+                    });
 
                     const canvas = document.createElement('canvas');
                     JsBarcode(canvas, barcodeText, {
@@ -6474,7 +6502,7 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                     const barcodeWidthMm = Math.min(contentWidthMm, 18 + (String(barcodeText).length * 0.9));
                     const barcodeHeightMm = 7.5;
                     const barcodeX = contentX + ((contentWidthMm - barcodeWidthMm) / 2);
-                    const barcodeY = contentY + Math.max(12, contentHeightMm - barcodeHeightMm - 5.5);
+                    const barcodeY = contentY + Math.max(specLines.length > 1 ? 15.5 : 12, contentHeightMm - barcodeHeightMm - 5.5);
                     doc.addImage(canvas.toDataURL('image/png'), 'PNG', barcodeX, barcodeY, barcodeWidthMm, barcodeHeightMm, undefined, 'FAST');
 
                     doc.setFont('courier', 'normal');
@@ -6494,7 +6522,7 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
         }
     }, [
         buildLabelTitle,
-        buildSpecLine,
+        buildSpecLines,
         isSavingPdf,
         labelPages,
         pageContentHeightMm,
@@ -6616,11 +6644,15 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                                         >
                                         {page.map(item => {
                                             const labelTitle = buildLabelTitle(item);
-                                            const specLine = buildSpecLine(item);
+                                            const specLines = buildSpecLines(item);
                                             return (
                                                 <div key={item.id} className="p-[1mm] flex flex-col justify-between items-center text-black bg-white overflow-hidden">
                                                     <p className="font-bold leading-tight text-center whitespace-nowrap overflow-hidden text-ellipsis" style={{ fontSize: '10px', lineHeight: '1.1', width: '100%' }}>{labelTitle}</p>
-                                                    <p className="text-center whitespace-nowrap overflow-hidden text-ellipsis" style={{ fontSize: '9px', width: '100%' }}>{specLine}</p>
+                                                    <div className="flex w-full flex-col items-center" style={{ gap: '0.4mm' }}>
+                                                        {specLines.map((line, lineIndex) => (
+                                                            <p key={`${item.id}-spec-${lineIndex}`} className="text-center whitespace-nowrap overflow-hidden text-ellipsis" style={{ fontSize: '8px', width: '100%' }}>{line}</p>
+                                                        ))}
+                                                    </div>
                                                     <div className="flex w-full flex-col items-center" style={{ gap: '0.5mm' }}>
                                                         <LazyBarcode
                                                             value={item.barcode || 'N/A'} 
@@ -6741,7 +6773,14 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                                 width: 100%;
                             }
                             .print-only-root .label-specs {
-                                font-size: 9px;
+                                display: flex;
+                                flex-direction: column;
+                                align-items: center;
+                                gap: 0.4mm;
+                                width: 100%;
+                            }
+                            .print-only-root .label-spec-line {
+                                font-size: 8px;
                                 white-space: nowrap;
                                 overflow: hidden;
                                 text-overflow: ellipsis;
@@ -6774,7 +6813,11 @@ const PrintLabelsView: React.FC<{ store: AppStore }> = ({ store }) => {
                             {page.map(item => (
                                 <div key={item.id} className="label-item" style={{ alignItems: 'center' }}>
                                     <div className="label-title">{buildLabelTitle(item)}</div>
-                                    <div className="label-specs">{buildSpecLine(item)}</div>
+                                    <div className="label-specs">
+                                        {buildSpecLines(item).map((line, lineIndex) => (
+                                            <div key={`${item.id}-print-spec-${lineIndex}`} className="label-spec-line">{line}</div>
+                                        ))}
+                                    </div>
                                     <div className="label-barcode">
                                         <LazyBarcode
                                             value={item.barcode || 'N/A'} 

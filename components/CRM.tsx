@@ -6,25 +6,9 @@ import CompactTabs from './CompactTabs';
 import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 import { useModal as useEntityModal } from './modals/ModalContext';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import { parseFirebaseDate, formatFirebaseDate } from '../utils/dateUtils';
 import { auth } from '../firebase';
 import { sendPasswordResetEmail } from 'firebase/auth';
-
-const parseSaleDate = (value: unknown): Date | null => {
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value;
-  }
-
-  if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
-    const converter = (value as { toDate?: () => Date }).toDate;
-    if (typeof converter === 'function') {
-      const converted = converter();
-      return Number.isNaN(converted.getTime()) ? null : converted;
-    }
-  }
-
-  const parsed = new Date(String(value ?? ''));
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-};
 
 const CRM: React.FC<{ store: AppStore }> = ({ store }) => {
   const { customers, sales, addCustomer, updateCustomer, deleteCustomer, currentUser } = store;
@@ -316,11 +300,11 @@ const CustomerFormModal: React.FC<{
       const matchesEmail = email && sale.customerEmail === email;
       return matchesId || matchesEmail;
     }) as SaleTransaction[];
-    return matches.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    return matches.sort((a, b) => parseFirebaseDate(b.date).getTime() - parseFirebaseDate(a.date).getTime());
   }, [store.sales, customer, formData.email]);
 
   const totalSpent = customerSales.reduce((sum, sale) => sum + sale.totalAmount, 0);
-  const lastOrderDate = customerSales.length > 0 ? new Date(customerSales[0].date).toLocaleDateString() : 'No orders yet';
+  const lastOrderDate = customerSales.length > 0 ? formatFirebaseDate(customerSales[0].date) : 'No orders yet';
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const value = e.target.type === 'number' ? parseFloat(e.target.value) : e.target.value;
@@ -675,7 +659,7 @@ const CustomerFormModal: React.FC<{
                                         <div key={sale.id} className="flex justify-between items-center text-sm border-b border-slate-200 dark:border-slate-700 pb-2">
                                             <div>
                                                 <p className="font-semibold">Sale #{sale.id.slice(0, 8)}</p>
-                                                <p className="text-xs text-slate-500">{parseSaleDate(sale.date)?.toLocaleDateString() || 'N/A'}</p>
+                                                <p className="text-xs text-slate-500">{formatFirebaseDate(sale.date) || 'N/A'}</p>
                                             </div>
                                             <p className="font-semibold">{formatMoney(sale.totalAmount)}</p>
                                         </div>

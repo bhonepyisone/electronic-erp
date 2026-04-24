@@ -3,6 +3,7 @@ import React, { useState, useMemo, useEffect, Suspense } from 'react';
 import type { AppStore, SaleTransaction, ExpenseCategory, Expense, FixedAsset, DepreciationEntry, BankAccount } from '../types';
 import { convertCurrency, formatCurrencyByCode } from '../utils/currencyUtils';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import { formatFirebaseDate, parseFirebaseDate, formatFirebaseDateTime } from '../utils/dateUtils';
 import CompactTabs from './CompactTabs';
 import CompactFilterBar, { CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 import SegmentedStatusFilter from './SegmentedStatusFilter';
@@ -462,7 +463,7 @@ const FinancialsOverview: React.FC<{ store: AppStore }> = ({ store }) => {
     return acc;
   }, {});
   
-  const chartData = Object.entries(salesByDay).map(([date, data]: [string, { revenue: number; profit: number }]) => ({ date, revenue: data.revenue, profit: data.profit })).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  const chartData = Object.entries(salesByDay).map(([date, data]: [string, { revenue: number; profit: number }]) => ({ date, revenue: data.revenue, profit: data.profit })).sort((a, b) => parseFirebaseDate(a.date).getTime() - parseFirebaseDate(b.date).getTime());
   
   // Cash Flow Projection (next 30 days)
   const cashFlowProjection = useMemo(() => {
@@ -811,7 +812,7 @@ const FinancialsOverview: React.FC<{ store: AppStore }> = ({ store }) => {
                 <div className="overflow-y-auto max-h-72">
                     <table className="w-full text-left">
                         <thead className="text-sm text-slate-500 dark:text-slate-400"><tr><th className="py-2">Date</th><th className="py-2">Title</th><th className="py-2">Category</th><th className="py-2">Amount</th></tr></thead>
-                        <tbody>{filteredData.expenses.map(exp => (<tr key={exp.id} className="border-t dark:border-slate-700"><td className="py-2">{new Date(exp.date).toLocaleDateString()}</td><td className="py-2">{exp.title}</td><td className="py-2">{exp.category}</td><td className="py-2 text-red-500">-{formatCurrencyByCode(exp.amount, selectedCurrency, 2)}</td></tr>))}</tbody>
+                        <tbody>{filteredData.expenses.map(exp => (<tr key={exp.id} className="border-t dark:border-slate-700"><td className="py-2">{formatFirebaseDate(exp.date)}</td><td className="py-2">{exp.title}</td><td className="py-2">{exp.category}</td><td className="py-2 text-red-500">-{formatCurrencyByCode(exp.amount, selectedCurrency, 2)}</td></tr>))}</tbody>
                     </table>
                 </div>
             </div>
@@ -1513,11 +1514,11 @@ const ExpenseHistoryView: React.FC<{ store: AppStore }> = ({ store }) => {
             const matchesCategory = selectedCategory === 'All' || expense.category === selectedCategory;
             
             let matchesDate = true;
-            if (startDate) matchesDate = matchesDate && new Date(expense.date) >= new Date(startDate);
+            if (startDate) matchesDate = matchesDate && parseFirebaseDate(expense.date) >= new Date(startDate);
             if (endDate) {
                 const end = new Date(endDate);
                 end.setHours(23, 59, 59, 999);
-                matchesDate = matchesDate && new Date(expense.date) <= end;
+                matchesDate = matchesDate && parseFirebaseDate(expense.date) <= end;
             }
 
             let matchesAmount = true;
@@ -1665,7 +1666,7 @@ const ExpenseHistoryView: React.FC<{ store: AppStore }> = ({ store }) => {
                                 <tr key={expense.id} className="border-t border-slate-200 dark:border-slate-700">
                                     <td className="px-4 py-3 font-mono text-xs text-slate-500">{expense.id}</td>
                                     <td className="px-4 py-3 whitespace-nowrap text-slate-500 dark:text-slate-400">
-                                        {new Date(expense.date).toLocaleDateString()} <span className="ml-1 text-xs opacity-70">{new Date(expense.date).toLocaleTimeString()}</span>
+                                        {formatFirebaseDate(expense.date)} <span className="ml-1 text-xs opacity-70">{formatFirebaseDateTime(expense.date)}</span>
                                     </td>
                                     <td className="px-4 py-3 font-medium text-slate-900 dark:text-white">{expense.title}</td>
                                     <td className="px-4 py-3"><Tag>{expense.category}</Tag></td>

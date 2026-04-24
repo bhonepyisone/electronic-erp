@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import type { AppStore, Product, ProductVariant } from '../../types';
 import { formatCurrency as formatCurrencyNew, getCurrencyConfigFromSettings } from '../../utils/currencyFormatter';
+import { parseFirebaseDate } from '../../utils/dateUtils';
 
 const DemandForecastingView: React.FC<{ store: AppStore }> = ({ store }) => {
     const { products, sales, appSettings } = store;
@@ -21,7 +22,7 @@ const DemandForecastingView: React.FC<{ store: AppStore }> = ({ store }) => {
             product.variants.forEach((variant) => {
                 const variantSales = sales
                     .filter((sale) => sale.items.some((item) => item.id === variant.id))
-                    .sort((a, b) => a.date.getTime() - b.date.getTime());
+                    .sort((a, b) => parseFirebaseDate(a.date).getTime() - parseFirebaseDate(b.date).getTime());
 
                 if (variantSales.length === 0) {
                     return;
@@ -33,13 +34,14 @@ const DemandForecastingView: React.FC<{ store: AppStore }> = ({ store }) => {
                 variantSales.forEach((sale) => {
                     const items = sale.items.filter((item) => item.id === variant.id);
                     const quantity = items.reduce((sum, item) => sum + item.cartQuantity, 0);
+                    const saleDate = parseFirebaseDate(sale.date);
 
                     historicalData.push({
-                        date: sale.date,
+                        date: saleDate,
                         quantity
                     });
 
-                    const monthKey = `${sale.date.getFullYear()}-${sale.date.getMonth()}`;
+                    const monthKey = `${saleDate.getFullYear()}-${saleDate.getMonth()}`;
                     monthlySales[monthKey] = (monthlySales[monthKey] || 0) + quantity;
                 });
 

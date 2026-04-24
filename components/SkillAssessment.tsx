@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import type { AppStore, Skill, UserSkill, SkillAssessment as SkillAssessmentType, User } from '../types';
 import CompactTabs from './CompactTabs';
+import { formatFirebaseDate } from '../utils/dateUtils';
 
 // Inline SVG Icons
 const PlusCircleIcon = ({ className }: { className?: string }) => (
@@ -388,7 +389,7 @@ const SkillAssessment: React.FC<SkillAssessmentProps> = ({ store, embedded }) =>
                       <td className="p-4">{user?.name}</td>
                       <td className="p-4">{skill?.name}</td>
                       <td className="p-4">{assessor?.name}</td>
-                      <td className="p-4">{assessment.date.toLocaleDateString()}</td>
+                      <td className="p-4">{formatFirebaseDate(assessment.date)}</td>
                       <td className="p-4">{assessment.score}%</td>
                       <td className="p-4">
                         <div className="flex items-center">

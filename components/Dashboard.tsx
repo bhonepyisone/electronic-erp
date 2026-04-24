@@ -1,3 +1,4 @@
+
 import React, { useState, useMemo, Suspense } from 'react';
 import { Button } from 'antd';
 import type { AppStore, SaleTransaction, ViewType } from '../types';
@@ -5,7 +6,7 @@ import { Table, Tag } from 'antd';
 import { motion } from 'framer-motion';
 import { useInView } from 'react-intersection-observer';
 import toast from 'react-hot-toast';
-import { formatDate } from '../utils/uiUtils';
+import { formatFirebaseDate, parseFirebaseDate } from '../utils/dateUtils';
 import { formatCurrency as formatMoney, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 import { Icon } from './icons';
 import UniversalLoader from './UniversalLoader';
@@ -15,24 +16,6 @@ const toFiniteNumber = (value: unknown): number => {
   const numericValue = Number(value);
   return Number.isFinite(numericValue) ? numericValue : 0;
 };
-
-const parseSaleDate = (value: unknown): Date | null => {
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value;
-  }
-
-  if (value && typeof value === 'object' && 'toDate' in (value as Record<string, unknown>)) {
-    const converter = (value as { toDate?: () => Date }).toDate;
-    if (typeof converter === 'function') {
-      const converted = converter();
-      return Number.isNaN(converted.getTime()) ? null : converted;
-    }
-  }
-
-  const parsed = new Date(String(value ?? ''));
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-};
-
 // Simple linear regression function for sales forecasting
 const linearRegression = (data: { x: number; y: number }[]): { slope: number; intercept: number } => {
   const n = data.length;
@@ -64,7 +47,7 @@ const forecastSales = (historicalData: SaleTransaction[], daysAhead: number = 7)
   // Prepare data for regression (days since epoch vs revenue)
   const dataPoints = historicalData
     .map((sale) => {
-      const date = parseSaleDate(sale.date);
+      const date = parseFirebaseDate(sale.date);
       if (!date) {
         return null;
       }
@@ -217,24 +200,18 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
 
 
 
-  // Simulate data loading - only show notification once
+  // Remove the artificial dashboard delay so post-login paint can happen immediately.
   React.useEffect(() => {
-    // Only show loading notification on initial load
-    let hasShownInitialLoad = sessionStorage.getItem('dashboardLoaded');
-    
-    const timer = setTimeout(() => {
-      setLoading(false);
-      // Only show success toast on first load
-      if (!hasShownInitialLoad) {
-        toast.success('Dashboard data loaded successfully!', {
-          id: 'dashboard-load-success',
-          duration: 3000
-        });
-        sessionStorage.setItem('dashboardLoaded', 'true');
-      }
-    }, 1500);
+    const hasShownInitialLoad = sessionStorage.getItem('dashboardLoaded');
+    setLoading(false);
 
-    return () => clearTimeout(timer);
+    if (!hasShownInitialLoad) {
+      toast.success('Dashboard data loaded successfully!', {
+        id: 'dashboard-load-success',
+        duration: 3000
+      });
+      sessionStorage.setItem('dashboardLoaded', 'true');
+    }
   }, []);
 
   // Filter sales by branch
@@ -354,7 +331,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
                   if(item.warranty && !item.warranty.toLowerCase().includes('lifetime')) {
                       const twoYearsAgo = new Date();
                       twoYearsAgo.setFullYear(now.getFullYear() - 2);
-                      if(new Date(sale.date) > twoYearsAgo) count++;
+                      if(parseFirebaseDate(sale.date) > twoYearsAgo) count++;
                   } else if (item.warranty && item.warranty.toLowerCase().includes('lifetime')) {
                       count++;
                   }
@@ -378,7 +355,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     return dashboardSales.filter(sale => {
-      const saleDate = parseSaleDate(sale.date);
+      const saleDate = parseFirebaseDate(sale.date);
       if (!saleDate) {
         return false;
       }
@@ -405,7 +382,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
     
     // Calculate actual sales
     dashboardSales.forEach(sale => {
-      const saleDate = parseSaleDate(sale.date);
+      const saleDate = parseFirebaseDate(sale.date);
       if (saleDate && saleDate >= sevenDaysAgo && saleDate <= today) {
         const dateString = saleDate.toLocaleDateString(undefined, { weekday: 'short' });
         dailySales[dateString] = (dailySales[dateString] || 0) + toFiniteNumber(sale.totalAmount);
@@ -485,8 +462,8 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
   const recentSales = useMemo(() => {
     return [...dashboardSales]
       .sort((a, b) => {
-        const dateA = parseSaleDate(a.date)?.getTime() ?? 0;
-        const dateB = parseSaleDate(b.date)?.getTime() ?? 0;
+        const dateA = parseFirebaseDate(a.date).getTime();
+        const dateB = parseFirebaseDate(b.date).getTime();
         return dateB - dateA;
       })
       .slice(0, 5);
@@ -626,7 +603,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
                         dataIndex: 'date',
                         key: 'date',
                         render: (date: Date) => {
-                            const parsedDate = parseSaleDate(date);
+                            const parsedDate = parseFirebaseDate(date);
                             return (
                                 <span className="text-slate-500 dark:text-slate-400">
                                     {parsedDate ? parsedDate.toLocaleDateString() : 'Invalid date'}
@@ -711,7 +688,7 @@ const Dashboard: React.FC<{ store: AppStore; setCurrentView?: (view: ViewType) =
                 </div>
                 <div className="flex-1">
                   <h4 className="font-medium text-slate-900 dark:text-white">New sale completed</h4>
-                  <p className="text-sm text-slate-500 dark:text-slate-400">Order #{sale.id?.substring(0, 8) || 'N/A'} from {sale.customerName || 'Walk-in'} • {formatDate(new Date(sale.date))}</p>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">Order #{sale.id?.substring(0, 8) || 'N/A'} from {sale.customerName || 'Walk-in'} • {formatFirebaseDate(sale.date)}</p>
                 </div>
                 <span className="text-sm font-medium text-slate-900 dark:text-white">{formatMoney(sale.totalAmount, currencyConfig)}</span>
               </div>

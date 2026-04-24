@@ -4,6 +4,7 @@ import type { AppStore, Product, ProductVariant, ProductHistoryEntry } from '../
 import CompactTabs from './CompactTabs';
 import CompactFilterBar, { CompactFilterChipGroup, CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import { parseFirebaseDate, formatFirebaseDate } from '../utils/dateUtils';
 import toast from 'react-hot-toast';
 import { cloudinaryService } from '../services/cloudinary';
 
@@ -130,7 +131,8 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
 
     const hydrateIndividualItem = (
         item: ProductIndividualItem,
-        variant: ProductVariant
+        variant: ProductVariant,
+        fallbackCondition?: Product['condition']
     ): ProductIndividualItem => ({
         ...item,
         productStatus: normalizeItemProductStatus(item.productStatus || variant.productStatus || product?.productStatus),
@@ -172,7 +174,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         rfidTag: item.rfidTag ?? variant.rfidTag,
         batchNumber: item.batchNumber ?? variant.batchNumber,
         expiryDate: item.expiryDate ?? variant.expiryDate,
-        condition: item.condition ?? formData.condition ?? product?.condition ?? defaultNewCondition,
+        condition: item.condition ?? fallbackCondition ?? product?.condition ?? defaultNewCondition,
         notes: item.notes ?? variant.notes
     });
 
@@ -284,11 +286,11 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             marketingTags: [],
             socialMediaCaption: '',
             notes: '',
-            price: 0,
+            retailPrice: 0,
             qty: 0
         }]).map((variant) => ({
             ...variant,
-            individualItems: variant.individualItems?.map((item) => hydrateIndividualItem(item, variant)),
+            individualItems: variant.individualItems?.map((item) => hydrateIndividualItem(item, variant, product?.condition)),
             productStatus: normalizeVariantProductStatus(variant.productStatus || (isEditingExistingProduct ? product?.productStatus : defaultNewProductStatus))
         })),
         salesType: product?.salesType || 'Both',
@@ -368,7 +370,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         }
 
         const baseIdentifier = variant.barcode || variant.sku;
-        const existingItems = (variant.individualItems || []).map((item) => hydrateIndividualItem(item, variant));
+        const existingItems = (variant.individualItems || []).map((item) => hydrateIndividualItem(item, variant, formData.condition));
         const soldItemIds = new Set((variant.soldItems || []).filter(Boolean));
         const preservedSoldItems = existingItems.filter((item) => item.sold || soldItemIds.has(item.id));
         const nextAvailableCount = Math.max(0, normalizedQuantity - preservedSoldItems.length);
@@ -386,7 +388,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 barcode: baseIdentifier ? `${baseIdentifier}-${sequenceNumber}` : '',
                 sold: false,
                 condition: formData.condition || defaultNewCondition
-            }, variant));
+            }, variant, formData.condition));
         }
 
         const availableItems = nextItems.filter((item) => !item.sold).map((item) => item.id);
@@ -472,35 +474,64 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         setFormData((prev) => ({ ...prev, variants: syncedVariants }));
     }, [formData.variants]);
 
+    const normalizeLabelField = (value?: string | null) => {
+        if (!value) return '';
+        return value.replace(/\s+/g, ' ').trim();
+    };
+
+    const buildLabelRamFromSource = (source: Partial<ProductVariant> | Partial<ProductIndividualItem>) => {
+        return [
+            source.ramSlot1,
+            source.ramSlot2,
+            source.ramSlot3,
+            source.ramSlot4,
+        ]
+            .map((slot) => normalizeLabelField(slot))
+            .filter(Boolean)
+            .join(' + ');
+    };
+
+    const buildPrintQueuePayload = (
+        variant: ProductVariant,
+        options?: {
+            item?: ProductIndividualItem;
+            barcode?: string;
+        }
+    ) => {
+        const resolvedItem = options?.item ? hydrateIndividualItem(options.item, variant, formData.condition) : undefined;
+        const specSource = resolvedItem ?? variant;
+        const barcode = normalizeLabelField(options?.barcode || resolvedItem?.barcode || variant.barcode || variant.sku || '');
+
+        return {
+            productName: formData.name,
+            variantName: variant.name,
+            barcode,
+            sku: barcode || normalizeLabelField(variant.sku),
+            specs: formData.specs || '',
+            brand: normalizeLabelField(formData.brand),
+            model: normalizeLabelField(formData.model),
+            ram: buildLabelRamFromSource(specSource),
+            storage: normalizeLabelField(specSource.storage),
+            cpu: normalizeLabelField(specSource.processor),
+            gpu: normalizeLabelField(specSource.graphicsGpu),
+            resolution: normalizeLabelField(specSource.resolution),
+            touchscreen: specSource.touchscreen ? 'Touch' : '',
+condition: normalizeLabelField(resolvedItem?.condition || formData.condition || ''),
+            retailPrice: variant.salePrice || 0
+        };
+    };
+
     const addLabelsForVariant = (variant: ProductVariant) => {
         if (!variant.barcode && !variant.sku) {
             return 0;
         }
-
-        const specs = formData.specs || '';
-        const ramMatch = specs.match(/RAM[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*RAM)/i);
-        const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
-        const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
 
         let addedCount = 0;
         const individualItems = variant.individualItems || [];
         if (individualItems.length > 0) {
             for (const item of individualItems) {
                 if (!item.sold) {
-                    addToPrintQueue({
-                        productName: formData.name,
-                        variantName: variant.name,
-                        barcode: item.barcode,
-                        sku: item.barcode,
-                        specs: formData.specs || '',
-                        brand: formData.brand || '',
-                        model: formData.model || '',
-                        ram: ramMatch ? ramMatch[1].trim() : (formData.canUpgradeRAM ? 'Upgradable' : ''),
-                        storage: storageMatch ? storageMatch[1].trim() : (formData.canUpgradeSSD ? 'Upgradable' : ''),
-                        cpu: cpuMatch ? cpuMatch[1].trim() : '',
-                        condition: item.condition || formData.condition || '',
-                        price: variant.salePrice || 0
-                    });
+                    addToPrintQueue(buildPrintQueuePayload(variant, { item }));
                     addedCount += 1;
                 }
             }
@@ -510,20 +541,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const itemCount = (variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity;
         for (let i = 0; i < itemCount; i++) {
             const itemBarcode = `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
-            addToPrintQueue({
-                productName: formData.name,
-                variantName: variant.name,
-                barcode: itemBarcode,
-                sku: itemBarcode,
-                specs: formData.specs || '',
-                brand: formData.brand || '',
-                model: formData.model || '',
-                ram: ramMatch ? ramMatch[1].trim() : (formData.canUpgradeRAM ? 'Upgradable' : ''),
-                storage: storageMatch ? storageMatch[1].trim() : (formData.canUpgradeSSD ? 'Upgradable' : ''),
-                cpu: cpuMatch ? cpuMatch[1].trim() : '',
-                condition: formData.condition || '',
-                price: variant.salePrice || 0
-            });
+            addToPrintQueue(buildPrintQueuePayload(variant, { barcode: itemBarcode }));
             addedCount += 1;
         }
 
@@ -826,7 +844,8 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                         ...item,
                         productStatus: normalizeItemProductStatus(item.productStatus || v.productStatus || formData.productStatus)
                     },
-                    v
+                    v,
+                    formData.condition
                 )
             );
             return {
@@ -842,7 +861,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 quantity: safeQty,
                 qty: safeQty,
                 salePrice: safePrice,
-                price: safePrice
+                retailPrice: safePrice
             };
         });
 
@@ -2641,26 +2660,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                                 // Print all individual items
                                                                                 for (const item of individualItems) {
                                                                                     if (!item.sold) { // Only print items that haven't been sold
-                                                                                        // Extract specs info
-                                                                                        const specs = formData.specs || '';
-                                                                                        const ramMatch = specs.match(/RAM[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*RAM)/i);
-                                                                                        const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
-                                                                                        const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
-                                                                                        
-                                                                                        addToPrintQueue({
-                                                                                            productName: formData.name,
-                                                                                            variantName: variant.name,
-                                                                                            barcode: item.barcode,
-                                                                                            sku: item.barcode,
-                                                                                            specs: formData.specs || '',
-                                                                                            brand: formData.brand || '',
-                                                                                            model: formData.model || '',
-                                                                                            ram: ramMatch ? ramMatch[1].trim() : (formData.canUpgradeRAM ? 'Upgradable' : ''),
-                                                                                            storage: storageMatch ? storageMatch[1].trim() : (formData.canUpgradeSSD ? 'Upgradable' : ''),
-                                                                                            cpu: cpuMatch ? cpuMatch[1].trim() : '',
-                                                                                            condition: item.condition || formData.condition || '',
-                                                                                            price: variant.salePrice || 0
-                                                                                        });
+                                                                                        addToPrintQueue(buildPrintQueuePayload(variant, { item }));
                                                                                         addedCount += 1;
                                                                                     }
                                                                                 }
@@ -2670,26 +2670,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                                 for (let i = 0; i < itemCount; i++) {
                                                                                     const itemBarcode = `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
                                                                                     
-                                                                                    // Extract specs info
-                                                                                    const specs = formData.specs || '';
-                                                                                    const ramMatch = specs.match(/RAM[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*RAM)/i);
-                                                                                    const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
-                                                                                    const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
-                                                                                    
-                                                                                    addToPrintQueue({
-                                                                                        productName: formData.name,
-                                                                                        variantName: variant.name,
-                                                                                        barcode: itemBarcode,
-                                                                                        sku: itemBarcode,
-                                                                                        specs: formData.specs || '',
-                                                                                        brand: formData.brand || '',
-                                                                                        model: formData.model || '',
-                                                                                        ram: ramMatch ? ramMatch[1].trim() : (formData.canUpgradeRAM ? 'Upgradable' : ''),
-                                                                                        storage: storageMatch ? storageMatch[1].trim() : (formData.canUpgradeSSD ? 'Upgradable' : ''),
-                                                                                        cpu: cpuMatch ? cpuMatch[1].trim() : '',
-                                                                                        condition: formData.condition || '',
-                                                                                        price: variant.salePrice || 0
-                                                                                    });
+                                                                                    addToPrintQueue(buildPrintQueuePayload(variant, { barcode: itemBarcode }));
                                                                                     addedCount += 1;
                                                                                 }
                                                                             }
@@ -2847,26 +2828,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                                     alert('Please set barcode or SKU first');
                                                                                     return;
                                                                                 }
-                                                                                // Extract specs info
-                                                                                const specs = formData.specs || '';
-                                                                                const ramMatch = specs.match(/RAM[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*RAM)/i);
-                                                                                const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
-                                                                                const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
-                                                                                
-                                                                                addToPrintQueue({
-                                                                                    productName: formData.name,
-                                                                                    variantName: variant.name,
-                                                                                    barcode: itemBarcode,
-                                                                                    sku: itemBarcode,
-                                                                                    specs: formData.specs || '',
-                                                                                    brand: formData.brand || '',
-                                                                                    model: formData.model || '',
-                                                                                    ram: ramMatch ? ramMatch[1].trim() : (formData.canUpgradeRAM ? 'Upgradable' : ''),
-                                                                                    storage: storageMatch ? storageMatch[1].trim() : (formData.canUpgradeSSD ? 'Upgradable' : ''),
-                                                                                    cpu: cpuMatch ? cpuMatch[1].trim() : '',
-                                                                                    condition: currentItem?.condition || formData.condition || '',
-                                                                                    price: variant.salePrice || 0
-                                                                                });
+                                                                                addToPrintQueue(buildPrintQueuePayload(variant, { item: currentItem, barcode: itemBarcode }));
                                                                                 toast.success(`Added "${itemBarcode}" to print queue`, {
                                                                                     position: 'top-right',
                                                                                     duration: 2000,
@@ -2904,25 +2866,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                                     alert('Please set barcode or SKU first');
                                                                                     return;
                                                                                 }
-                                                                                const specs = formData.specs || '';
-                                                                                const ramMatch = specs.match(/RAM[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*RAM)/i);
-                                                                                const storageMatch = specs.match(/(?:SSD|HDD|Storage)[:\s]*([\w\s]+?)(?:,|$|\n)/i) || specs.match(/([\d]+GB?\s*(?:SSD|HDD))/i);
-                                                                                const cpuMatch = specs.match(/(?:CPU|Processor)[:\s]*([\w\s]+?)(?:,|$|\n)/i);
-
-                                                                                addToPrintQueue({
-                                                                                    productName: formData.name,
-                                                                                    variantName: variant.name,
-                                                                                    barcode: itemBarcode,
-                                                                                    sku: itemBarcode,
-                                                                                    specs: formData.specs || '',
-                                                                                    brand: formData.brand || '',
-                                                                                    model: formData.model || '',
-                                                                                    ram: ramMatch ? ramMatch[1].trim() : (formData.canUpgradeRAM ? 'Upgradable' : ''),
-                                                                                    storage: storageMatch ? storageMatch[1].trim() : (formData.canUpgradeSSD ? 'Upgradable' : ''),
-                                                                                    cpu: cpuMatch ? cpuMatch[1].trim() : '',
-                                                                                    condition: formData.condition || '',
-                                                                                    price: variant.salePrice || 0
-                                                                                });
+                                                                                addToPrintQueue(buildPrintQueuePayload(variant, { barcode: itemBarcode }));
                                                                                 toast.success(`Added "${itemBarcode}" to print queue`, {
                                                                                     position: 'top-right',
                                                                                     duration: 2000,
@@ -3396,10 +3340,10 @@ ${formData.description?.substring(0, 150)}${formData.description && formData.des
                                         </thead>
                                         <tbody>
                                             {product?.history?.length ? [...product.history]
-                                                .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                                                .sort((a, b) => parseFirebaseDate(b.date).getTime() - new Date(a.date).getTime())
                                                 .map((entry, index) => (
                                                 <tr key={index} className="border-b dark:border-slate-700">
-                                                    <td className="p-3">{new Date(entry.date).toLocaleString()}</td>
+                                                    <td className="p-3">{formatFirebaseDate(entry.date)}</td>
                                                     <td className="p-3">{entry.user}</td>
                                                     <td className="p-3 font-medium">{entry.field}</td>
                                                     <td className="p-3 max-w-xs truncate">{entry.oldValue || '-'}</td>

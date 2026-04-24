@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { AppStore, LeaveRequest } from '../types';
 import CompactTabs from './CompactTabs';
+import { formatFirebaseDate } from '../utils/dateUtils';
 
 interface ProfileFormData {
   name: string;
@@ -345,7 +346,7 @@ const EmployeeSelfService: React.FC<EmployeeSelfServiceProps> = ({ store }) => {
                       {userTimeEntries.slice(0, 5).map((entry) => (
                         <tr key={entry.id}>
                           <td className="whitespace-nowrap py-4 pl-4 pr-3 text-sm font-medium text-slate-900 dark:text-slate-50 sm:pl-6">
-                            {entry.date.toLocaleDateString()}
+                            {formatFirebaseDate(entry.date)}
                           </td>
                           <td className="whitespace-nowrap px-3 py-4 text-sm text-slate-500 dark:text-slate-400">
                             {entry.clockIn.toLocaleTimeString()}

@@ -68,7 +68,7 @@ const InvoiceRecords: React.FC<{ store: AppStore }> = ({ store }) => {
             const dateB = parseSaleDate(b.date)?.getTime() ?? 0;
             return dateB - dateA;
         });
-    }, [sales, searchTerm, filterType, filterStatus, dateRange, sortConfig]);
+    }, [sales, searchTerm, filterType, filterStatus, dateRange]);
 
     const clearFilters = () => {
         setSearchTerm('');

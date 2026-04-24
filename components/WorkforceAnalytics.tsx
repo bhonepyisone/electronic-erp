@@ -3,6 +3,7 @@ import type { AppStore } from '../types';
 import CompactTabs from './CompactTabs';
 import FinancialChart from './FinancialChart';
 import { LightweightRadarChart } from './charts/LightweightCharts';
+import { parseFirebaseDate, formatFirebaseDate } from '../utils/dateUtils';
 
 const StatCard: React.FC<{ title: string; value: string | number; icon: React.ReactNode; color: string }> = ({ title, value, icon, color }) => (
   <div className={`p-4 rounded-xl ${color} flex items-center gap-4`}>
@@ -31,7 +32,7 @@ const WorkforceAnalytics: React.FC<{ store: AppStore }> = ({ store }) => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const presentToday = timeEntries ? timeEntries.filter(entry => {
-      const entryDate = new Date(entry.date);
+      const entryDate = parseFirebaseDate(entry.date);
       entryDate.setHours(0, 0, 0, 0);
       return entryDate.getTime() === today.getTime() && entry.clockOut;
     }).length : 0;
@@ -60,7 +61,7 @@ const WorkforceAnalytics: React.FC<{ store: AppStore }> = ({ store }) => {
       date.setHours(0, 0, 0, 0);
       const dayOfWeek = date.toLocaleDateString('en-US', { weekday: 'short' });
       const presentCount = (timeEntries || []).filter(entry => {
-        const entryDate = new Date(entry.date);
+        const entryDate = parseFirebaseDate(entry.date);
         entryDate.setHours(0, 0, 0, 0);
         return entryDate.getTime() === date.getTime() && entry.clockOut;
       }).length;
@@ -166,7 +167,7 @@ const WorkforceAnalytics: React.FC<{ store: AppStore }> = ({ store }) => {
               <div className="space-y-4">
                 {(leaveRequests || []).slice(0, 5).map(request => {
                   const user = users.find(u => u.id === request.userId);
-                  return <div key={request.id} className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/30 rounded-lg"><div><div className="font-medium text-slate-900 dark:text-white">{user?.name || 'Unknown User'}</div><div className="text-sm text-slate-500 dark:text-slate-400">{new Date(request.startDate).toLocaleDateString()} - {new Date(request.endDate).toLocaleDateString()}</div></div><span className={`px-2 py-1 rounded-full text-xs font-medium ${request.status === 'approved' ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' : request.status === 'pending' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' : request.status === 'rejected' ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' : 'bg-slate-100 text-slate-800 dark:bg-slate-900/30 dark:text-slate-400'}`}>{request.status.charAt(0).toUpperCase() + request.status.slice(1)}</span></div>;
+                  return <div key={request.id} className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/30 rounded-lg"><div><div className="font-medium text-slate-900 dark:text-white">{user?.name || 'Unknown User'}</div><div className="text-sm text-slate-500 dark:text-slate-400">{formatFirebaseDate(request.startDate)} - {formatFirebaseDate(request.endDate)}</div></div><span className={`px-2 py-1 rounded-full text-xs font-medium ${request.status === 'approved' ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' : request.status === 'pending' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' : request.status === 'rejected' ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400' : 'bg-slate-100 text-slate-800 dark:bg-slate-900/30 dark:text-slate-400'}`}>{request.status.charAt(0).toUpperCase() + request.status.slice(1)}</span></div>;
                 })}
                 {(leaveRequests || []).length === 0 && <div className="text-center py-8 text-slate-500 dark:text-slate-400">No recent leave requests</div>}
               </div>
@@ -176,7 +177,7 @@ const WorkforceAnalytics: React.FC<{ store: AppStore }> = ({ store }) => {
               <div className="space-y-4">
                 {(timeEntries || []).filter(entry => entry.clockIn.getHours() >= 9).slice(0, 5).map(entry => {
                   const user = users.find(u => u.id === entry.userId);
-                  return <div key={entry.id} className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/30 rounded-lg"><div><div className="font-medium text-slate-900 dark:text-white">{user?.name || 'Unknown User'}</div><div className="text-sm text-slate-500 dark:text-slate-400">{new Date(entry.date).toLocaleDateString()} - Clock in: {new Date(entry.clockIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div></div></div>;
+                  return <div key={entry.id} className="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-700/30 rounded-lg"><div><div className="font-medium text-slate-900 dark:text-white">{user?.name || 'Unknown User'}</div><div className="text-sm text-slate-500 dark:text-slate-400">{formatFirebaseDate(entry.date)} - Clock in: {parseFirebaseDate(entry.clockIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div></div></div>;
                 })}
                 {(timeEntries || []).filter(entry => entry.clockIn.getHours() >= 9).length === 0 && <div className="text-center py-8 text-slate-500 dark:text-slate-400">No late arrivals this week</div>}
               </div>

@@ -3,6 +3,7 @@ import type { AppStore, TaxReport } from '../types';
 import { Table, Button, Tag } from 'antd';
 import type { TableProps } from 'antd';
 import { formatCurrencyByCode } from '../utils/currencyUtils';
+import { parseFirebaseDate, formatFirebaseDate } from '../utils/dateUtils';
 import CompactTabs from './CompactTabs';
 import UniversalLoader from './UniversalLoader';
 
@@ -88,7 +89,7 @@ const TaxOverview: React.FC<{ store: AppStore }> = ({ store }) => {
         
         // Convert sales amounts to selected currency
         const filteredSales = sales
-            .filter(s => new Date(s.date) >= start && new Date(s.date) <= end)
+            .filter(s => parseFirebaseDate(s.date) >= start && parseFirebaseDate(s.date) <= end)
             .map(sale => ({
                 ...sale,
                 totalAmount: sale.totalAmount, // Already in base currency
@@ -98,7 +99,7 @@ const TaxOverview: React.FC<{ store: AppStore }> = ({ store }) => {
         
         // Convert expense amounts to selected currency
         const filteredExpenses = expenses
-            .filter(e => new Date(e.date) >= start && new Date(e.date) <= end)
+            .filter(e => parseFirebaseDate(e.date) >= start && parseFirebaseDate(e.date) <= end)
             .map(expense => ({
                 ...expense,
                 amount: expense.amount // Already in base currency
@@ -120,7 +121,7 @@ const TaxOverview: React.FC<{ store: AppStore }> = ({ store }) => {
         
         // Process sales
         filteredData.sales.forEach(sale => {
-            const date = new Date(sale.date);
+            const date = parseFirebaseDate(sale.date);
             const quarter = `Q${Math.floor(date.getMonth() / 3) + 1} ${date.getFullYear()}`;
             
             if (!quarters[quarter]) {
@@ -133,7 +134,7 @@ const TaxOverview: React.FC<{ store: AppStore }> = ({ store }) => {
         
         // Process expenses
         filteredData.expenses.forEach(expense => {
-            const date = new Date(expense.date);
+            const date = parseFirebaseDate(expense.date);
             const quarter = `Q${Math.floor(date.getMonth() / 3) + 1} ${date.getFullYear()}`;
             
             if (!quarters[quarter]) {
@@ -160,7 +161,7 @@ const TaxOverview: React.FC<{ store: AppStore }> = ({ store }) => {
         
         // Process sales
         filteredData.sales.forEach(sale => {
-            const date = new Date(sale.date);
+            const date = parseFirebaseDate(sale.date);
             const month = `${date.toLocaleString('default', { month: 'short' })} ${date.getFullYear()}`;
             
             if (!months[month]) {
@@ -173,7 +174,7 @@ const TaxOverview: React.FC<{ store: AppStore }> = ({ store }) => {
         
         // Process expenses
         filteredData.expenses.forEach(expense => {
-            const date = new Date(expense.date);
+            const date = parseFirebaseDate(expense.date);
             const month = `${date.toLocaleString('default', { month: 'short' })} ${date.getFullYear()}`;
             
             if (!months[month]) {
@@ -320,11 +321,11 @@ const TaxReports: React.FC<{ store: AppStore }> = ({ store }) => {
                 endDate.setHours(23, 59, 59, 999);
                 
                 const periodSales = sales.filter(s => 
-                    new Date(s.date) >= startDate && new Date(s.date) <= endDate
+                    parseFirebaseDate(s.date) >= startDate && parseFirebaseDate(s.date) <= endDate
                 );
                 
                 const periodExpenses = expenses.filter(e => 
-                    new Date(e.date) >= startDate && new Date(e.date) <= endDate
+                    parseFirebaseDate(e.date) >= startDate && parseFirebaseDate(e.date) <= endDate
                 );
                 
                 const totalRevenue = periodSales.reduce((sum, sale) => sum + sale.totalAmount, 0);
@@ -357,11 +358,11 @@ const TaxReports: React.FC<{ store: AppStore }> = ({ store }) => {
                 endDate.setHours(23, 59, 59, 999);
                 
                 const periodSales = sales.filter(s => 
-                    new Date(s.date) >= startDate && new Date(s.date) <= endDate
+                    parseFirebaseDate(s.date) >= startDate && parseFirebaseDate(s.date) <= endDate
                 );
                 
                 const periodExpenses = expenses.filter(e => 
-                    new Date(e.date) >= startDate && new Date(e.date) <= endDate
+                    parseFirebaseDate(e.date) >= startDate && parseFirebaseDate(e.date) <= endDate
                 );
                 
                 const totalRevenue = periodSales.reduce((sum, sale) => sum + sale.totalAmount, 0);
@@ -393,11 +394,11 @@ const TaxReports: React.FC<{ store: AppStore }> = ({ store }) => {
             endDate.setHours(23, 59, 59, 999);
             
             const periodSales = sales.filter(s => 
-                new Date(s.date) >= startDate && new Date(s.date) <= endDate
+                parseFirebaseDate(s.date) >= startDate && parseFirebaseDate(s.date) <= endDate
             );
             
             const periodExpenses = expenses.filter(e => 
-                new Date(e.date) >= startDate && new Date(e.date) <= endDate
+                parseFirebaseDate(e.date) >= startDate && parseFirebaseDate(e.date) <= endDate
             );
             
             const totalRevenue = periodSales.reduce((sum, sale) => sum + sale.totalAmount, 0);

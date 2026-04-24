@@ -5,6 +5,7 @@ import { Table, Button, Tag } from 'antd';
 import CompactTabs from './CompactTabs';
 import { Icon } from './icons';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
+import { parseFirebaseDate, formatFirebaseDate } from '../utils/dateUtils';
 
 const CustomerProfile: React.FC<{  customer: Customer;
   sales: SaleTransaction[];
@@ -22,7 +23,7 @@ const CustomerProfile: React.FC<{  customer: Customer;
   // --- Metrics & Data Prep ---
   const totalSpent = sales.reduce((sum, sale) => sum + sale.totalAmount, 0);
   const avgSpent = sales.length > 0 ? totalSpent / sales.length : 0;
-  const lastPurchaseDate = sales.length > 0 ? new Date(Math.max(...sales.map(s => new Date(s.date).getTime()))) : null;
+  const lastPurchaseDate = sales.length > 0 ? new Date(Math.max(...sales.map(s => parseFirebaseDate(s.date).getTime()))) : null;
   
   // Credit Metrics
   const creditUsage = customer.creditLimit > 0 ? (customer.creditBalance / customer.creditLimit) * 100 : 0;
@@ -528,7 +529,7 @@ const NotesSection: React.FC<{notes: CustomerNote[], onAddNote: (text: string) =
                         <div className="bg-slate-50 dark:bg-slate-700/50 p-3 rounded-lg rounded-tl-none flex-grow text-sm">
                             <div className="flex justify-between items-center mb-1">
                                 <span className="font-bold text-slate-700 dark:text-slate-200">{note.staffName}</span>
-                                <span className="text-xs text-slate-400">{new Date(note.date).toLocaleDateString()}</span>
+                                <span className="text-xs text-slate-400">{formatFirebaseDate(note.date)}</span>
                             </div>
                             <p className="text-slate-600 dark:text-slate-300">{note.text}</p>
                         </div>

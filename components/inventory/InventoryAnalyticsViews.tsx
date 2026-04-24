@@ -6,6 +6,7 @@ import CompactFilterBar, {
     CompactFilterSelect
 } from '../CompactFilterBar';
 import { formatCurrency as formatCurrencyNew, getCurrencyConfigFromSettings } from '../../utils/currencyFormatter';
+import { parseFirebaseDate, formatFirebaseDate } from '../../utils/dateUtils';
 
 export const ExpirationMonitoringView: React.FC<{ store: AppStore }> = ({ store }) => {
     const { products, appSettings } = store;
@@ -378,7 +379,7 @@ export const AuditTrailView: React.FC<{ store: AppStore }> = ({ store }) => {
                     costPrice: variant?.costPrice || 0
                 };
             })
-            .sort((a, b) => b.date.getTime() - a.date.getTime());
+            .sort((a, b) => parseFirebaseDate(b.date).getTime() - parseFirebaseDate(a.date).getTime());
     }, [inventoryLogs, products, branches, currentBranchId]);
 
     const filteredLogs = useMemo(() => {
@@ -454,7 +455,7 @@ export const AuditTrailView: React.FC<{ store: AppStore }> = ({ store }) => {
                         <tbody>
                             {filteredLogs.length > 0 ? filteredLogs.map(log => (
                                 <tr key={log.id} className="border-b border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/50">
-                                    <td className="p-3 whitespace-nowrap text-slate-600 dark:text-slate-400">{log.date.toLocaleDateString()}<br /><span className="text-xs">{log.date.toLocaleTimeString()}</span></td>
+                                    <td className="p-3 whitespace-nowrap text-slate-600 dark:text-slate-400">{formatFirebaseDate(log.date)}<br /><span className="text-xs">{parseFirebaseDate(log.date).toLocaleTimeString()}</span></td>
                                     <td className="p-3 font-medium">{log.productName}</td>
                                     <td className="p-3"><div>{log.variantName}</div><div className="text-xs text-slate-500">{log.category}</div></td>
                                     <td className="p-3 text-slate-600 dark:text-slate-400">{log.branchName}</td>
