@@ -1325,6 +1325,7 @@ export interface PrintQueueItem {
     touchscreen?: string;
     condition?: string;
     price?: number;
+    retailPrice?: number;
 }
 
 export interface MarketingPromptConfig {

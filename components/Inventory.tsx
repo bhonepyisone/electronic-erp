@@ -3757,7 +3757,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                                                 .filter(Boolean)
                                                                 .join(' + ');
 
-                                                            addToPrintQueue({
+addToPrintQueue({
                                                                 productName: record.name,
                                                                 variantName: variant.name || 'Standard',
                                                                 barcode: variant.barcode || variant.sku || '',
@@ -3772,7 +3772,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                                                 resolution: variant.resolution || '',
                                                                 touchscreen: variant.touchscreen ? 'Touch' : '',
                                                                 condition: record.condition || '',
-                                                                price: variant.salePrice || 0
+                                                                retailPrice: variant.salePrice || 0
                                                             });
                                                             alert(`Added "${record.name}" to print queue`);
                                                         } else {
