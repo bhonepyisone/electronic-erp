@@ -3747,17 +3747,20 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                                     onClick={() => {
                                                         if (record.variants && record.variants.length > 0) {
                                                             const variant = record.variants[0];
+                                                            // Use first individual item if available, fallback to variant
+                                                            const firstItem = (variant.individualItems && variant.individualItems.length > 0) ? variant.individualItems[0] : null;
+                                                            const specSource = firstItem ?? variant;
                                                             const ram = [
-                                                                variant.ramSlot1,
-                                                                variant.ramSlot2,
-                                                                variant.ramSlot3,
-                                                                variant.ramSlot4,
+                                                                specSource.ramSlot1,
+                                                                specSource.ramSlot2,
+                                                                specSource.ramSlot3,
+                                                                specSource.ramSlot4,
                                                             ]
                                                                 .map((slot) => slot?.trim())
                                                                 .filter(Boolean)
                                                                 .join(' + ');
 
-addToPrintQueue({
+                                                            addToPrintQueue({
                                                                 productName: record.name,
                                                                 variantName: variant.name || 'Standard',
                                                                 barcode: variant.barcode || variant.sku || '',
@@ -3766,12 +3769,12 @@ addToPrintQueue({
                                                                 brand: record.brand || '',
                                                                 model: record.model || '',
                                                                 ram,
-                                                                storage: variant.storage || '',
-                                                                cpu: variant.processor || '',
-                                                                gpu: variant.graphicsGpu || '',
-                                                                resolution: variant.resolution || '',
-                                                                touchscreen: variant.touchscreen ? 'Touch' : '',
-                                                                condition: record.condition || '',
+                                                                storage: specSource.storage || '',
+                                                                cpu: specSource.processor || '',
+                                                                gpu: specSource.graphicsGpu || '',
+                                                                resolution: specSource.resolution || '',
+                                                                touchscreen: specSource.touchscreen ? 'Touch' : '',
+                                                                condition: (firstItem?.condition ?? variant.condition ?? record.condition) || '',
                                                                 price: variant.salePrice || 0
                                                             });
                                                             alert(`Added "${record.name}" to print queue`);

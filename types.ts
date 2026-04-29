@@ -755,40 +755,84 @@ export interface ProductVariant {
     rfidTag?: string;
     serialNumber?: string;
     trackSerials?: boolean;
+    // Per-variant condition (fallback when individualItem has no condition)
+    condition?: 'New' | 'Used';
+    // Per-variant battery condition (fallback when individualItem has no batteryCondition)
+    batteryCondition?: string;
 
     // Device/Profile fields (laptop intake / QC)
+    // @deprecated - Specs now stored per-device in individualItems. These remain for backward compatibility with existing products.
     processor?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     cores?: number;
+    // @deprecated - Specs now stored per-device in individualItems.
     ramSlot1?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     ramSlot2?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     ramSlot3?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     ramSlot4?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     storage?: string;
-    storageUpgrade?: boolean; // Yes/No
+    // @deprecated - Specs now stored per-device in individualItems.
+    storageUpgrade?: boolean;
+    // @deprecated - Specs now stored per-device in individualItems.
     graphicsGpu?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     resolution?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     touchscreen?: boolean;
+    // @deprecated - Specs now stored per-device in individualItems.
     webcam?: boolean;
+    // @deprecated - Specs now stored per-device in individualItems.
     backlitKb?: boolean;
+    // @deprecated - Specs now stored per-device in individualItems.
     fingerprint?: boolean;
+    // @deprecated - Specs now stored per-device in individualItems.
     wifiStandard?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     portType?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     simNetwork?: string;
-    batteryHealth?: number; // default 100 on Add
-    batteryCycles?: number; // default 0 on Add
+    // @deprecated - Specs now stored per-device in individualItems.
+    batteryHealth?: number;
+    // @deprecated - Specs now stored per-device in individualItems.
+    batteryCycles?: number;
+    // @deprecated - Specs now stored per-device in individualItems.
     designCapacity?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     fullChargeCap?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     os?: string;
-    keyboardTest?: string; // pending/pass/fail
+    // @deprecated - Specs now stored per-device in individualItems.
+    keyboardTest?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     displayTest?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     portsTest?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     speakerTest?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     micTest?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     cameraTest?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     bodyAPhoto?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     bodyBPhoto?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     bodyCPhoto?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
     bodyDPhoto?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
+    warranty?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
+    notes?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
+    batchNumber?: string;
+    // @deprecated - Specs now stored per-device in individualItems.
+    expiryDate?: string;
     retailPrice?: number; // Retail price (same as salePrice, for UI/import compatibility)
     qty?: number; // convenience field (maps to quantity in UI/import)
     costPrice: number;

@@ -136,7 +136,52 @@ const getDefaultSalesTypeForQuantity = (
 const getProductTotalQuantity = (product: Product) =>
   (product.variants || []).reduce((sum, variant) => sum + (Number(variant.quantity) || 0), 0);
 
-const makeIndividualItem = (variantId: string, data: { barcode?: string; serialNumber?: string }) => {
+const makeIndividualItem = (
+  variantId: string,
+  data: {
+    barcode?: string;
+    serialNumber?: string;
+    processor?: string;
+    cores?: number;
+    ramSlot1?: string;
+    ramSlot2?: string;
+    ramSlot3?: string;
+    ramSlot4?: string;
+    storage?: string;
+    storageUpgrade?: boolean;
+    graphicsGpu?: string;
+    resolution?: string;
+    touchscreen?: boolean;
+    webcam?: boolean;
+    backlitKb?: boolean;
+    fingerprint?: boolean;
+    wifiStandard?: string;
+    portType?: string;
+    simNetwork?: string;
+    batteryCondition?: string;
+    batteryHealth?: number;
+    batteryCycles?: number;
+    designCapacity?: string;
+    fullChargeCap?: string;
+    os?: string;
+    keyboardTest?: string;
+    displayTest?: string;
+    portsTest?: string;
+    speakerTest?: string;
+    micTest?: string;
+    cameraTest?: string;
+    bodyAPhoto?: string;
+    bodyBPhoto?: string;
+    bodyCPhoto?: string;
+    bodyDPhoto?: string;
+    warranty?: string;
+    rfidTag?: string;
+    batchNumber?: string;
+    expiryDate?: string;
+    condition?: string;
+    notes?: string;
+  }
+) => {
   const trimmedSerial = data.serialNumber?.trim();
   const trimmedBarcode = data.barcode?.trim();
   const fallbackBarcode = trimmedSerial || variantId;
@@ -145,6 +190,45 @@ const makeIndividualItem = (variantId: string, data: { barcode?: string; serialN
     id: makeId('ITEM'),
     barcode: rawBarcode.trim(),
     serialNumber: trimmedSerial || undefined,
+    processor: data.processor || undefined,
+    cores: data.cores,
+    ramSlot1: data.ramSlot1 || undefined,
+    ramSlot2: data.ramSlot2 || undefined,
+    ramSlot3: data.ramSlot3 || undefined,
+    ramSlot4: data.ramSlot4 || undefined,
+    storage: data.storage || undefined,
+    storageUpgrade: data.storageUpgrade,
+    graphicsGpu: data.graphicsGpu || undefined,
+    resolution: data.resolution || undefined,
+    touchscreen: data.touchscreen,
+    webcam: data.webcam,
+    backlitKb: data.backlitKb,
+    fingerprint: data.fingerprint,
+    wifiStandard: data.wifiStandard || undefined,
+    portType: data.portType || undefined,
+    simNetwork: data.simNetwork || undefined,
+    batteryCondition: data.batteryCondition || undefined,
+    batteryHealth: data.batteryHealth,
+    batteryCycles: data.batteryCycles,
+    designCapacity: data.designCapacity || undefined,
+    fullChargeCap: data.fullChargeCap || undefined,
+    os: data.os || undefined,
+    keyboardTest: data.keyboardTest || undefined,
+    displayTest: data.displayTest || undefined,
+    portsTest: data.portsTest || undefined,
+    speakerTest: data.speakerTest || undefined,
+    micTest: data.micTest || undefined,
+    cameraTest: data.cameraTest || undefined,
+    bodyAPhoto: data.bodyAPhoto || undefined,
+    bodyBPhoto: data.bodyBPhoto || undefined,
+    bodyCPhoto: data.bodyCPhoto || undefined,
+    bodyDPhoto: data.bodyDPhoto || undefined,
+    warranty: data.warranty || undefined,
+    rfidTag: data.rfidTag || undefined,
+    batchNumber: data.batchNumber || undefined,
+    expiryDate: data.expiryDate || undefined,
+    condition: data.condition || undefined,
+    notes: data.notes || undefined,
     sold: false
   };
 };
@@ -501,7 +585,49 @@ export function parseProductsFromImportTable(
         if (providedQty && providedQty > 1) {
           warnings.push(`Row ${rowIndex + 1}: serialNumber provided with quantity ${providedQty}; forcing quantity to 1.`);
         }
-        variant.individualItems = [makeIndividualItem(variantId, { barcode: data.barcode, serialNumber: data.serialNumber })];
+        variant.individualItems = [makeIndividualItem(variantId, {
+          barcode: data.barcode,
+          serialNumber: data.serialNumber,
+          processor: data.processor || undefined,
+          cores: toNumber(data.cores),
+          ramSlot1: data.ramSlot1 || undefined,
+          ramSlot2: data.ramSlot2 || undefined,
+          ramSlot3: data.ramSlot3 || undefined,
+          ramSlot4: data.ramSlot4 || undefined,
+          storage: data.storage || undefined,
+          storageUpgrade: toBool(data.storageUpgrade),
+          graphicsGpu: data.graphicsGpu || undefined,
+          resolution: data.resolution || undefined,
+          touchscreen: toBool(data.touchscreen),
+          webcam: toBool(data.webcam),
+          backlitKb: toBool(data.backlitKb),
+          fingerprint: toBool(data.fingerprint),
+          wifiStandard: data.wifiStandard || undefined,
+          portType: data.portType || undefined,
+          simNetwork: data.simNetwork || undefined,
+          batteryCondition: data.batteryCondition || undefined,
+          batteryHealth: toNumber(data.batteryHealth),
+          batteryCycles: toNumber(data.batteryCycles),
+          designCapacity: data.designCapacity || undefined,
+          fullChargeCap: data.fullChargeCap || undefined,
+          os: data.os || undefined,
+          keyboardTest: data.keyboardTest || undefined,
+          displayTest: data.displayTest || undefined,
+          portsTest: data.portsTest || undefined,
+          speakerTest: data.speakerTest || undefined,
+          micTest: data.micTest || undefined,
+          cameraTest: data.cameraTest || undefined,
+          bodyAPhoto: data.bodyAPhoto || undefined,
+          bodyBPhoto: data.bodyBPhoto || undefined,
+          bodyCPhoto: data.bodyCPhoto || undefined,
+          bodyDPhoto: data.bodyDPhoto || undefined,
+          warranty: data.warranty || undefined,
+          rfidTag: data.rfidTag || undefined,
+          batchNumber: data.batchNumber || undefined,
+          expiryDate: data.expiryDate || undefined,
+          condition: data.condition || undefined,
+          notes: data.notes || undefined
+        })];
         variant.availableItems = variant.individualItems.map((item) => item.id);
         variant.soldItems = [];
       }
