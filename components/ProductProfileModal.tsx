@@ -333,9 +333,9 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const nextAvailableCount = Math.max(0, normalizedQuantity - preservedSoldItems.length);
         const nextItems: ProductIndividualItem[] = [...preservedSoldItems];
 
-        // Get spec template from first existing item or variant deprecated fields
-        const specTemplate = existingItems.find(item => !item.sold) || {};
-        const variantSpecFallback = {
+        // Build spec template from variant's deprecated fields (for new products)
+        // or from first existing item (for old products with items)
+        const variantSpecFields = {
             processor: variant.processor,
             cores: variant.cores,
             ramSlot1: variant.ramSlot1,
@@ -375,6 +375,9 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             batchNumber: variant.batchNumber,
             expiryDate: variant.expiryDate,
         };
+        const firstExistingItem = existingItems.find(item => !item.sold) || {};
+        // Merge: first existing item takes priority, then variant deprecated fields
+        const specTemplate = { ...variantSpecFields, ...firstExistingItem };
 
         for (let i = 0; i < nextAvailableCount; i += 1) {
             const sequenceNumber = i + 1;
@@ -388,9 +391,8 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 barcode: baseIdentifier ? `${baseIdentifier}-${sequenceNumber}` : '',
                 sold: false,
                 condition: formData.condition || defaultNewCondition,
-                // Copy spec fields from first existing item or variant deprecated fields
+                // Use specTemplate as base (has first item's spec fields), then let hydrateIndividualItem add variant fallback
                 ...specTemplate,
-                ...variantSpecFallback,
             }, variant, formData.condition));
         }
 
