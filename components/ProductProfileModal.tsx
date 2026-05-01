@@ -333,6 +333,49 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const nextAvailableCount = Math.max(0, normalizedQuantity - preservedSoldItems.length);
         const nextItems: ProductIndividualItem[] = [...preservedSoldItems];
 
+        // Get spec template from first existing item or variant deprecated fields
+        const specTemplate = existingItems.find(item => !item.sold) || {};
+        const variantSpecFallback = {
+            processor: variant.processor,
+            cores: variant.cores,
+            ramSlot1: variant.ramSlot1,
+            ramSlot2: variant.ramSlot2,
+            ramSlot3: variant.ramSlot3,
+            ramSlot4: variant.ramSlot4,
+            storage: variant.storage,
+            storageUpgrade: variant.storageUpgrade,
+            graphicsGpu: variant.graphicsGpu,
+            resolution: variant.resolution,
+            touchscreen: variant.touchscreen,
+            webcam: variant.webcam,
+            backlitKb: variant.backlitKb,
+            fingerprint: variant.fingerprint,
+            wifiStandard: variant.wifiStandard,
+            portType: variant.portType,
+            simNetwork: variant.simNetwork,
+            batteryHealth: variant.batteryHealth,
+            batteryCycles: variant.batteryCycles,
+            designCapacity: variant.designCapacity,
+            fullChargeCap: variant.fullChargeCap,
+            os: variant.os,
+            keyboardTest: variant.keyboardTest,
+            displayTest: variant.displayTest,
+            portsTest: variant.portsTest,
+            speakerTest: variant.speakerTest,
+            micTest: variant.micTest,
+            cameraTest: variant.cameraTest,
+            bodyAPhoto: variant.bodyAPhoto,
+            bodyBPhoto: variant.bodyBPhoto,
+            bodyCPhoto: variant.bodyCPhoto,
+            bodyDPhoto: variant.bodyDPhoto,
+            warranty: variant.warranty,
+            notes: variant.notes,
+            serialNumber: variant.serialNumber,
+            rfidTag: variant.rfidTag,
+            batchNumber: variant.batchNumber,
+            expiryDate: variant.expiryDate,
+        };
+
         for (let i = 0; i < nextAvailableCount; i += 1) {
             const sequenceNumber = i + 1;
             const existingAvailableItem = existingItems.find((item) => !item.sold && !soldItemIds.has(item.id) && item.id === `${variant.id}-item-${sequenceNumber}`);
@@ -344,7 +387,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 id: `${variant.id}-item-${sequenceNumber}`,
                 barcode: baseIdentifier ? `${baseIdentifier}-${sequenceNumber}` : '',
                 sold: false,
-                condition: formData.condition || defaultNewCondition
+                condition: formData.condition || defaultNewCondition,
+                // Copy spec fields from first existing item or variant deprecated fields
+                ...specTemplate,
+                ...variantSpecFallback,
             }, variant, formData.condition));
         }
 
@@ -496,9 +542,12 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             return addedCount;
         }
 
-        const itemCount = (variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity;
+        // No individual items - create items from variant data
+        // Use variant.quantity if availableItems is not properly set
+        const itemCount = variant.quantity || 0;
         for (let i = 0; i < itemCount; i++) {
             const itemBarcode = `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
+            // Pass variant as specSource by not providing an item
             addToPrintQueue(buildPrintQueuePayload(variant, { barcode: itemBarcode }));
             addedCount += 1;
         }
