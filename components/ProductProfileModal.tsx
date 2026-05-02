@@ -315,7 +315,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         setFormData(prev => ({ ...prev, [name]: value }));
     };
 
-    const syncVariantDeviceRecords = (variant: ProductVariant): ProductVariant => {
+    const syncVariantDeviceRecords = (variant: ProductVariant, variantIndex?: number): ProductVariant => {
         const normalizedQuantity = Math.max(0, Math.trunc(Number.isFinite(Number(variant.quantity)) ? Number(variant.quantity) : 0));
 
         if (!variant.trackSerials) {
@@ -333,57 +333,62 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const nextAvailableCount = Math.max(0, normalizedQuantity - preservedSoldItems.length);
         const nextItems: ProductIndividualItem[] = [...preservedSoldItems];
 
-        // Build spec template from variant's deprecated fields (for new products)
+        // Get the CURRENT variant from formData (has ALL spec fields, not just the one being changed)
+        const currentVariant = variantIndex !== undefined ? formData.variants[variantIndex] : variant;
+
+        // Build spec template from CURRENT variant's deprecated fields (for new products)
         // or from first existing item (for old products with items)
         const variantSpecFields = {
-            processor: variant.processor,
-            cores: variant.cores,
-            ramSlot1: variant.ramSlot1,
-            ramSlot2: variant.ramSlot2,
-            ramSlot3: variant.ramSlot3,
-            ramSlot4: variant.ramSlot4,
-            storage: variant.storage,
-            storageUpgrade: variant.storageUpgrade,
-            graphicsGpu: variant.graphicsGpu,
-            resolution: variant.resolution,
-            touchscreen: variant.touchscreen,
-            webcam: variant.webcam,
-            backlitKb: variant.backlitKb,
-            fingerprint: variant.fingerprint,
-            wifiStandard: variant.wifiStandard,
-            portType: variant.portType,
-            simNetwork: variant.simNetwork,
-            batteryHealth: variant.batteryHealth,
-            batteryCycles: variant.batteryCycles,
-            designCapacity: variant.designCapacity,
-            fullChargeCap: variant.fullChargeCap,
-            os: variant.os,
-            keyboardTest: variant.keyboardTest,
-            displayTest: variant.displayTest,
-            portsTest: variant.portsTest,
-            speakerTest: variant.speakerTest,
-            micTest: variant.micTest,
-            cameraTest: variant.cameraTest,
-            bodyAPhoto: variant.bodyAPhoto,
-            bodyBPhoto: variant.bodyBPhoto,
-            bodyCPhoto: variant.bodyCPhoto,
-            bodyDPhoto: variant.bodyDPhoto,
-            warranty: variant.warranty,
-            notes: variant.notes,
-            serialNumber: variant.serialNumber,
-            rfidTag: variant.rfidTag,
-            batchNumber: variant.batchNumber,
-            expiryDate: variant.expiryDate,
+            processor: currentVariant.processor,
+            cores: currentVariant.cores,
+            ramSlot1: currentVariant.ramSlot1,
+            ramSlot2: currentVariant.ramSlot2,
+            ramSlot3: currentVariant.ramSlot3,
+            ramSlot4: currentVariant.ramSlot4,
+            storage: currentVariant.storage,
+            storageUpgrade: currentVariant.storageUpgrade,
+            graphicsGpu: currentVariant.graphicsGpu,
+            resolution: currentVariant.resolution,
+            touchscreen: currentVariant.touchscreen,
+            webcam: currentVariant.webcam,
+            backlitKb: currentVariant.backlitKb,
+            fingerprint: currentVariant.fingerprint,
+            wifiStandard: currentVariant.wifiStandard,
+            portType: currentVariant.portType,
+            simNetwork: currentVariant.simNetwork,
+            batteryHealth: currentVariant.batteryHealth,
+            batteryCycles: currentVariant.batteryCycles,
+            designCapacity: currentVariant.designCapacity,
+            fullChargeCap: currentVariant.fullChargeCap,
+            os: currentVariant.os,
+            keyboardTest: currentVariant.keyboardTest,
+            displayTest: currentVariant.displayTest,
+            portsTest: currentVariant.portsTest,
+            speakerTest: currentVariant.speakerTest,
+            micTest: currentVariant.micTest,
+            cameraTest: currentVariant.cameraTest,
+            bodyAPhoto: currentVariant.bodyAPhoto,
+            bodyBPhoto: currentVariant.bodyBPhoto,
+            bodyCPhoto: currentVariant.bodyCPhoto,
+            bodyDPhoto: currentVariant.bodyDPhoto,
+            warranty: currentVariant.warranty,
+            notes: currentVariant.notes,
+            serialNumber: currentVariant.serialNumber,
+            rfidTag: currentVariant.rfidTag,
+            batchNumber: currentVariant.batchNumber,
+            expiryDate: currentVariant.expiryDate,
         };
         const firstExistingItem = existingItems.find(item => !item.sold) || {};
-        // Merge: first existing item takes priority, then variant deprecated fields
+        // Merge: first existing item takes priority, then current variant's deprecated fields
         const specTemplate = { ...variantSpecFields, ...firstExistingItem };
+
+        // Debug logging removed
 
         for (let i = 0; i < nextAvailableCount; i += 1) {
             const sequenceNumber = i + 1;
             const existingAvailableItem = existingItems.find((item) => !item.sold && !soldItemIds.has(item.id) && item.id === `${variant.id}-item-${sequenceNumber}`);
 
-            nextItems.push(hydrateIndividualItem(existingAvailableItem ? {
+            const baseItem = existingAvailableItem ? {
                 ...existingAvailableItem,
                 barcode: baseIdentifier ? `${baseIdentifier}-${sequenceNumber}` : existingAvailableItem.barcode
             } : {
@@ -391,9 +396,13 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 barcode: baseIdentifier ? `${baseIdentifier}-${sequenceNumber}` : '',
                 sold: false,
                 condition: formData.condition || defaultNewCondition,
-                // Use specTemplate as base (has first item's spec fields), then let hydrateIndividualItem add variant fallback
-                ...specTemplate,
-            }, variant, formData.condition));
+            };
+
+            // Apply specTemplate to ALL items (both existing and new)
+            // This ensures items get updated when user changes spec fields
+            const newItem = { ...baseItem, ...specTemplate };
+
+            nextItems.push(hydrateIndividualItem(newItem, variant, formData.condition));
         }
 
         const availableItems = nextItems.filter((item) => !item.sold).map((item) => item.id);
@@ -411,7 +420,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
 
     const handleVariantChange = (index: number, field: keyof ProductVariant, value: any) => {
         const newVariants = [...formData.variants];
-        const nextVariant = syncVariantDeviceRecords({ ...newVariants[index], [field]: value });
+        const nextVariant = syncVariantDeviceRecords({ ...newVariants[index], [field]: value }, index);
         newVariants[index] = nextVariant;
         setFormData(prev => ({ ...prev, variants: newVariants }));
     };
@@ -456,7 +465,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
     };
 
     useEffect(() => {
-        const syncedVariants = formData.variants.map((variant) => syncVariantDeviceRecords(variant));
+        const syncedVariants = formData.variants.map((variant, index) => syncVariantDeviceRecords(variant, index));
         const hasChanges = syncedVariants.some((variant, index) => {
             const currentVariant = formData.variants[index];
             const currentItems = currentVariant.individualItems || [];
@@ -508,6 +517,16 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const specSource = resolvedItem ?? variant;
         const barcode = normalizeLabelField(options?.barcode || resolvedItem?.barcode || variant.barcode || variant.sku || '');
 
+        // Debug logging
+        if (options?.item?.id) {
+            console.log('[buildPrintQueuePayload]', options.item.id,
+                '\nitem.processor:', options.item.processor,
+                '\nitem.storage:', options.item.storage,
+                '\nspecSource.processor:', specSource.processor,
+                '\nspecSource.storage:', specSource.storage,
+                '\nvariant.processor:', variant.processor);
+        }
+
         return {
             productName: formData.name,
             variantName: variant.name,
@@ -531,6 +550,15 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         if (!variant.barcode && !variant.sku) {
             return 0;
         }
+
+        // Debug logging
+        console.log('[addLabelsForVariant] variant:', variant.name,
+            '\nfirstItem:', variant.individualItems?.[0] ? JSON.stringify({
+                id: variant.individualItems[0].id,
+                processor: variant.individualItems[0].processor,
+                storage: variant.individualItems[0].storage,
+                ramSlot1: variant.individualItems[0].ramSlot1,
+            }, null, 2) : 'no items');
 
         let addedCount = 0;
         const individualItems = variant.individualItems || [];
@@ -631,7 +659,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 productId,
                 sku: targetVariant.sku || generateSku(),
                 barcode: targetVariant.barcode || generateBarcode()
-            });
+            }, index);
             newVariants[index] = nextVariant;
 
             return {
@@ -661,7 +689,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 sku: variant.sku || generateSku(),
                 barcode: variant.barcode || generateBarcode(),
                 trackSerials: true
-            });
+            }, index);
 
             selectedItemId = nextVariant.individualItems?.[0]?.id || '';
             const newVariants = [...prev.variants];
