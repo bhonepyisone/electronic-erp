@@ -315,7 +315,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         setFormData(prev => ({ ...prev, [name]: value }));
     };
 
-    const syncVariantDeviceRecords = (variant: ProductVariant, variantIndex?: number): ProductVariant => {
+    const syncVariantDeviceRecords = (variant: ProductVariant, sourceVariant?: ProductVariant): ProductVariant => {
         const normalizedQuantity = Math.max(0, Math.trunc(Number.isFinite(Number(variant.quantity)) ? Number(variant.quantity) : 0));
 
         if (!variant.trackSerials) {
@@ -326,6 +326,9 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             };
         }
 
+        // Use sourceVariant (has ALL spec fields) or fall back to variant parameter
+        const fullVariant = sourceVariant || variant;
+
         const baseIdentifier = variant.barcode || variant.sku;
         const existingItems = (variant.individualItems || []).map((item) => hydrateIndividualItem(item, variant, formData.condition));
         const soldItemIds = new Set((variant.soldItems || []).filter(Boolean));
@@ -333,8 +336,8 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const nextAvailableCount = Math.max(0, normalizedQuantity - preservedSoldItems.length);
         const nextItems: ProductIndividualItem[] = [...preservedSoldItems];
 
-        // Get the CURRENT variant from formData (has ALL spec fields, not just the one being changed)
-        const currentVariant = variantIndex !== undefined ? formData.variants[variantIndex] : variant;
+        // Use fullVariant (has ALL spec fields from formData)
+        const currentVariant = fullVariant;
 
         // Build spec template from CURRENT variant's deprecated fields (for new products)
         // or from first existing item (for old products with items)
@@ -420,7 +423,9 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
 
     const handleVariantChange = (index: number, field: keyof ProductVariant, value: any) => {
         const newVariants = [...formData.variants];
-        const nextVariant = syncVariantDeviceRecords({ ...newVariants[index], [field]: value }, index);
+        // Pass the full updated variant as sourceVariant so syncVariantDeviceRecords has ALL spec fields
+        const updatedVariant = { ...newVariants[index], [field]: value };
+        const nextVariant = syncVariantDeviceRecords(updatedVariant, updatedVariant);
         newVariants[index] = nextVariant;
         setFormData(prev => ({ ...prev, variants: newVariants }));
     };
@@ -465,7 +470,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
     };
 
     useEffect(() => {
-        const syncedVariants = formData.variants.map((variant, index) => syncVariantDeviceRecords(variant, index));
+        const syncedVariants = formData.variants.map((variant, index) => syncVariantDeviceRecords(variant, formData.variants[index]));
         const hasChanges = syncedVariants.some((variant, index) => {
             const currentVariant = formData.variants[index];
             const currentItems = currentVariant.individualItems || [];
@@ -517,16 +522,6 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const specSource = resolvedItem ?? variant;
         const barcode = normalizeLabelField(options?.barcode || resolvedItem?.barcode || variant.barcode || variant.sku || '');
 
-        // Debug logging
-        if (options?.item?.id) {
-            console.log('[buildPrintQueuePayload]', options.item.id,
-                '\nitem.processor:', options.item.processor,
-                '\nitem.storage:', options.item.storage,
-                '\nspecSource.processor:', specSource.processor,
-                '\nspecSource.storage:', specSource.storage,
-                '\nvariant.processor:', variant.processor);
-        }
-
         return {
             productName: formData.name,
             variantName: variant.name,
@@ -550,15 +545,6 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         if (!variant.barcode && !variant.sku) {
             return 0;
         }
-
-        // Debug logging
-        console.log('[addLabelsForVariant] variant:', variant.name,
-            '\nfirstItem:', variant.individualItems?.[0] ? JSON.stringify({
-                id: variant.individualItems[0].id,
-                processor: variant.individualItems[0].processor,
-                storage: variant.individualItems[0].storage,
-                ramSlot1: variant.individualItems[0].ramSlot1,
-            }, null, 2) : 'no items');
 
         let addedCount = 0;
         const individualItems = variant.individualItems || [];
@@ -659,7 +645,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 productId,
                 sku: targetVariant.sku || generateSku(),
                 barcode: targetVariant.barcode || generateBarcode()
-            }, index);
+            }, targetVariant);
             newVariants[index] = nextVariant;
 
             return {
@@ -689,7 +675,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 sku: variant.sku || generateSku(),
                 barcode: variant.barcode || generateBarcode(),
                 trackSerials: true
-            }, index);
+            }, variant);
 
             selectedItemId = nextVariant.individualItems?.[0]?.id || '';
             const newVariants = [...prev.variants];
