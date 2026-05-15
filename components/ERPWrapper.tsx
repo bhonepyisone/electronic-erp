@@ -186,7 +186,6 @@ const compactVariantForCache = (variant: ProductVariant): ProductVariant => ({
   name: variant.name,
   productStatus: variant.productStatus,
   sku: variant.sku,
-  barcode: variant.barcode,
   trackSerials: variant.trackSerials,
   condition: variant.condition,
   batteryCondition: variant.batteryCondition,
@@ -244,8 +243,6 @@ const compactVariantForCache = (variant: ProductVariant): ProductVariant => ({
   bodyDPhoto: variant.bodyDPhoto,
   warranty: variant.warranty,
   notes: variant.notes,
-  serialNumber: variant.serialNumber,
-  rfidTag: variant.rfidTag,
   batchNumber: variant.batchNumber,
   expiryDate: variant.expiryDate,
 });

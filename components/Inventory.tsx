@@ -675,7 +675,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                 p.supplier.toLowerCase().includes(searchTerm.toLowerCase()) ||
                                 p.variants.some(v => 
                                     (v.sku && v.sku.toLowerCase().includes(searchTerm.toLowerCase())) ||
-                                    (v.barcode && v.barcode.toLowerCase().includes(searchTerm.toLowerCase()))
+                                    (v.sku && v.sku.toLowerCase().includes(searchTerm.toLowerCase()))
                                 );
             
             // Stock filter
@@ -835,7 +835,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 escapeCsvCell(product.supplier),
                 escapeCsvCell(product.description),
                 escapeCsvCell(variant.sku),
-                escapeCsvCell(variant.barcode),
+                escapeCsvCell(variant.sku),
                 escapeCsvCell(variant.costPrice),
                 escapeCsvCell(variant.salePrice),
                 escapeCsvCell(variant.wholesalePrice),
@@ -925,9 +925,6 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             productId: values[headers.indexOf('productId')] || '',
                             name: values[headers.indexOf('variantName')] || 'Default',
                             sku: values[headers.indexOf('sku')] || '',
-                            barcode: values[headers.indexOf('barcode')] || '',
-                            rfidTag: values[headers.indexOf('rfidTag')] || '',
-                            serialNumber: values[headers.indexOf('serialNumber')] || '',
                             costPrice: parseFloat(values[headers.indexOf('costPrice')]) || 0,
                             salePrice: parseFloat(values[headers.indexOf('salePrice')]) || 0,
                             wholesalePrice: parseFloat(values[headers.indexOf('wholesalePrice')]) || 0,
@@ -1002,7 +999,6 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             productId: '',
                             name: 'Default',
                             sku: values[headers.indexOf('SKU')] || '',
-                            barcode: values[headers.indexOf('Barcode')] || '',
                             costPrice: parseFloat(values[headers.indexOf('Cost Price')]) || 0,
                             salePrice: parseFloat(values[headers.indexOf('Sale Price')]) || 0,
                             wholesalePrice: parseFloat(values[headers.indexOf('Wholesale Price')]) || 0,
@@ -1219,7 +1215,7 @@ const ServiceList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                     escapeCsvCell(product.supplier),
                                     escapeCsvCell(product.description),
                                     escapeCsvCell(variant.sku),
-                                    escapeCsvCell(variant.barcode),
+                                    escapeCsvCell(variant.sku),
                                     escapeCsvCell(variant.costPrice),
                                     escapeCsvCell(variant.salePrice),
                                     escapeCsvCell(variant.wholesalePrice),
@@ -1682,7 +1678,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 productName: product.name,
                 variantName: variant.name,
                 sku: variant.sku,
-                barcode: variant.barcode,
+                barcode: variant.sku,
                 price: variant.salePrice,
                 currency: getCurrencyConfigFromSettings(appSettings).symbol,
                 // Create a JSON string with product information for the QR code
@@ -1692,7 +1688,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                     variantId: variant.id,
                     variantName: variant.name,
                     sku: variant.sku,
-                    barcode: variant.barcode,
+                    barcode: variant.sku,
                     price: variant.salePrice,
                     currency: getCurrencyConfigFromSettings(appSettings).symbol
                 })
@@ -1924,7 +1920,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
         // First, try to find an existing product with this barcode/SKU
         const product = products.find(p => 
             p.variants.some(v => 
-                (v.barcode && v.barcode.toLowerCase() === code.toLowerCase()) || 
+                (v.sku && v.sku.toLowerCase() === code.toLowerCase()) || 
                 (v.sku && v.sku.toLowerCase() === code.toLowerCase())
             )
         );
@@ -1942,7 +1938,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                         const updatedProduct = {
                             ...product,
                             variants: product.variants.map(variant => {
-                                if ((variant.barcode && variant.barcode.toLowerCase() === code.toLowerCase()) || 
+                                if ((variant.sku && variant.sku.toLowerCase() === code.toLowerCase()) || 
                                     (variant.sku && variant.sku.toLowerCase() === code.toLowerCase())) {
                                     return {
                                         ...variant,
@@ -1959,7 +1955,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                             
                             // Add inventory log
                             const variant = updatedProduct.variants.find(v => 
-                                (v.barcode && v.barcode.toLowerCase() === code.toLowerCase()) || 
+                                (v.sku && v.sku.toLowerCase() === code.toLowerCase()) || 
                                 (v.sku && v.sku.toLowerCase() === code.toLowerCase())
                             );
                             
@@ -2381,7 +2377,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 p.brand?.toLowerCase().includes(lowerSearchTerm) || 
                 p.model?.toLowerCase().includes(lowerSearchTerm) ||
                 (p.id || '').toLowerCase().includes(lowerSearchTerm) ||
-                p.variants.some(v => v.barcode?.toLowerCase().includes(lowerSearchTerm))
+                p.variants.some(v => v.sku?.toLowerCase().includes(lowerSearchTerm))
             );
             const matchesStock = stockFilter === 'all' || getProductStockStatus(p) === stockFilter;
             const matchesSupplier = supplierFilter === 'all' || p.supplier === supplierFilter;
@@ -2601,9 +2597,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 variantId: variant.id,
                 variantName: variant.name,
                 sku: variant.sku || '',
-                barcode: variant.barcode || '',
-                rfidTag: variant.rfidTag || '',
-                serialNumber: variant.serialNumber || '',
+                barcode: variant.sku || '',
                 batchNumber: variant.batchNumber || '',
                 expiryDate: variant.expiryDate || '',
                 warranty: variant.warranty || '',
@@ -2729,9 +2723,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 variantId: variant.id,
                 variantName: variant.name,
                 sku: variant.sku || '',
-                barcode: variant.barcode || '',
-                rfidTag: variant.rfidTag || '',
-                serialNumber: variant.serialNumber || '',
+                barcode: variant.sku || '',
                 batchNumber: variant.batchNumber || '',
                 expiryDate: variant.expiryDate || '',
                 warranty: variant.warranty || '',
@@ -3260,7 +3252,7 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                 productName: product.name,
                 variantName: variant.name,
                 sku: variant.sku,
-                barcode: variant.barcode,
+                barcode: variant.sku,
                 price: variant.salePrice,
                 currency: getCurrencyConfigFromSettings(appSettings).symbol
             }))
@@ -3763,8 +3755,8 @@ const ProductList: React.FC<{ onViewProduct: (product: Product) => void, store: 
                                                             addToPrintQueue({
                                                                 productName: record.name,
                                                                 variantName: variant.name || 'Standard',
-                                                                barcode: variant.barcode || variant.sku || '',
-                                                                sku: variant.sku || variant.barcode || '',
+                                                                barcode: variant.sku || '',
+                                                                sku: variant.sku || '',
                                                                 specs: record.specs || '',
                                                                 brand: record.brand || '',
                                                                 model: record.model || '',
@@ -4558,7 +4550,7 @@ const BatchStockModal: React.FC<{
             if (!code) return;
 
             const matchedVariant = variants.find(v => 
-                (v.barcode && v.barcode.toLowerCase() === code) || 
+                (v.sku && v.sku.toLowerCase() === code) || 
                 (v.sku && v.sku.toLowerCase() === code)
             );
 
@@ -4849,7 +4841,7 @@ const BatchStockModal: React.FC<{
                                     return (
                                         <tr key={v.id}>
                                             <td className="p-3 font-medium">{v.productName}</td>
-                                            <td className="p-3 text-slate-500">{v.name} <span className="text-xs block font-mono">{v.barcode}</span></td>
+                                            <td className="p-3 text-slate-500">{v.name} <span className="text-xs block font-mono">{v.sku}</span></td>
                                             <td className="p-3 font-mono">{currentBranchStock}</td>
                                             <td className="p-3">
                                                 <input 
@@ -5848,7 +5840,7 @@ const StockTransferModal: React.FC<{
                   return (
                     <tr key={v.id}>
                       <td className="p-3 font-medium">{v.productName}</td>
-                      <td className="p-3 text-slate-500">{v.name} <span className="text-xs block font-mono">{v.barcode}</span></td>
+                      <td className="p-3 text-slate-500">{v.name} <span className="text-xs block font-mono">{v.sku}</span></td>
                       <td className="p-3 font-mono">{sourceStock}</td>
                       <td className="p-3">
                         <input 
@@ -5955,7 +5947,7 @@ const ProductDetail: React.FC<{ product: Product, productLogs: InventoryLog[], o
                                         <td className="py-2 font-medium">{v.name}</td>
                                         <td className="py-2 text-slate-500 dark:text-slate-400">
                                             <div>{v.sku || <span className="text-xs italic">N/A</span>}</div>
-                                            {v.barcode && <div className="text-xs font-mono">{v.barcode}</div>}
+                                            {v.sku && <div className="text-xs font-mono">{v.sku}</div>}
                                         </td>
                                         <td className="py-2">{v.warranty || '-'}</td>
                                         <td className="py-2">{formatCurrencyNew(v.salePrice, getCurrencyConfigFromSettings(appSettings))}</td>
@@ -6903,7 +6895,7 @@ const ArchiveView: React.FC<{ store: AppStore }> = ({ store }) => {
             const supplierMatch = (product.supplier || '').toLowerCase().includes(searchLower);
             const variantMatch = (product.variants || []).some((variant) =>
                 (variant.sku || '').toLowerCase().includes(searchLower) ||
-                (variant.barcode || '').toLowerCase().includes(searchLower)
+                (variant.sku || '').toLowerCase().includes(searchLower)
             );
 
             return nameMatch || brandMatch || modelMatch || categoryMatch || supplierMatch || variantMatch;
@@ -7429,7 +7421,7 @@ const ABCAnalysisView: React.FC<{ store: AppStore }> = ({ store }) => {
                 productName: product.name,
                 variantName: variant.name,
                 sku: variant.sku,
-                barcode: variant.barcode,
+                barcode: variant.sku,
                 price: variant.salePrice,
                 currency: getCurrencyConfigFromSettings(appSettings).symbol,
                 // Create a JSON string with product information for the QR code
@@ -7439,7 +7431,7 @@ const ABCAnalysisView: React.FC<{ store: AppStore }> = ({ store }) => {
                     variantId: variant.id,
                     variantName: variant.name,
                     sku: variant.sku,
-                    barcode: variant.barcode,
+                    barcode: variant.sku,
                     price: variant.salePrice,
                     currency: getCurrencyConfigFromSettings(appSettings).symbol
                 })

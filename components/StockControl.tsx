@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import type { AppStore, Product, ProductVariant, Marketplace } from '../types';
 import { getEnabledMarketplaces, ensureMarketplacesExist } from '../services/firestore/marketplace.service';
+import { executeRequest } from '../utils/marketplace/UniversalMarketplaceService';
+import toast from 'react-hot-toast';
 
 const getMarketplaceButtonStyle = (marketplace: Marketplace, active: boolean): React.CSSProperties => {
     if (!marketplace.color) {
@@ -103,13 +105,17 @@ const StockControl: React.FC<{ store: AppStore }> = ({ store }) => {
                             <button 
                                 key={marketplace.key} 
                                 onClick={() => setView(marketplace.key)} 
-                                className={`px-3 py-2 text-sm font-semibold rounded-lg transition-all duration-200 whitespace-nowrap mr-2 ${
+                                className={`flex items-center gap-2 px-3 py-2 text-sm font-semibold rounded-lg transition-all duration-200 whitespace-nowrap mr-2 ${
                                     view === marketplace.key 
                                     ? 'bg-white dark:bg-slate-700 shadow-sm ring-1 ring-black/5'
                                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-700/50'
                                 }`}
                                 style={getMarketplaceButtonStyle(marketplace, view === marketplace.key)}
                             >
+                                <span
+                                    className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                                    style={{ backgroundColor: marketplace.color || '#6366f1' }}
+                                />
                                {marketplace.label}
                             </button>
                         ))}
@@ -143,6 +149,9 @@ const MarketplaceStockTab: React.FC<{ store: AppStore, marketplace: string, mark
     // Get marketplace details from registry
     const marketplaceDetails = marketplaces.find(m => m.key === marketplace);
     
+    const [syncingItems, setSyncingItems] = useState<Record<string, boolean>>({});
+    const [syncLogs, setSyncLogs] = useState<{ id: string; timestamp: Date; status: 'success' | 'error'; message: string }[]>([]);
+    
     // Filter products that belong to this marketplace
     const marketplaceProducts = useMemo(() => {
         return products.filter(product => 
@@ -154,45 +163,26 @@ const MarketplaceStockTab: React.FC<{ store: AppStore, marketplace: string, mark
     
     // Handle update to marketplace based on status
     const handleUpdateToMarketplace = async (product: Product, variant: ProductVariant) => {
-        // Check if marketplace API is enabled
-        const platformConfig = appSettings.platformConnections[marketplace];
-        if (!platformConfig || !(platformConfig as any).isEnabled) {
-            alert(`Cannot sync to ${marketplace}. API connection is disabled.`);
-            return;
-        }
+        const itemKey = `${product.id}-${variant.id}`;
+        if (syncingItems[itemKey]) return;
+        
+        setSyncingItems(prev => ({ ...prev, [itemKey]: true }));
         
         const currentStatus = getProductStatus(product);
+        const logId = `sync-${Date.now()}`;
+        const quantity = (variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity;
         
         try {
-            // Show loading state
-            console.log(`Updating product ${product.id} variant ${variant.id} to ${marketplace} with status: ${currentStatus}`);
+            const result = await executeRequest(marketplace, 'updateStock', {
+                productId: product.id,
+                variantId: variant.id,
+                sku: variant.sku,
+                quantity,
+                ecommercePrice: variant.ecommercePrice,
+                salePrice: variant.salePrice,
+            });
             
-            // Simulate API call
-            await new Promise(resolve => setTimeout(resolve, 1000));
-            
-            let newStatus: 'Not Posted' | 'Posted' | 'Need Update' | 'Updated' = currentStatus as any;
-            let actionTaken = '';
-            
-            // Status transition logic
-            if (currentStatus === 'Posted') {
-                // Do nothing - no update needed
-                actionTaken = 'No update needed';
-            } else if (currentStatus === 'Need Update' && ((variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity) > 0) {
-                // Update existing listing
-                console.log(`Updating existing listing for ${product.name} on ${marketplace}`);
-                newStatus = 'Updated';
-                actionTaken = 'Listing updated';
-            } else if (currentStatus === 'Not Posted' && ((variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity) > 0) {
-                // Create new listing
-                console.log(`Creating new listing for ${product.name} on ${marketplace}`);
-                newStatus = 'Posted';
-                actionTaken = 'Listing created';
-            } else if (currentStatus === 'Need Update' && ((variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity) === 0) {
-                // Delete/unpublish listing
-                console.log(`Deleting listing for ${product.name} on ${marketplace} (out of stock)`);
-                newStatus = 'Not Posted';
-                actionTaken = 'Listing unpublished';
-            }
+            const newStatus = result.success ? 'Updated' : 'Posted';
             
             // Update product's marketplace status
             const updatedMarketplaceStatus = {
@@ -207,11 +197,19 @@ const MarketplaceStockTab: React.FC<{ store: AppStore, marketplace: string, mark
             
             await updateProduct(updatedProduct);
             
-            // Success feedback
-            alert(`${actionTaken}: ${product.name} on ${marketplace}`);
-        } catch (error) {
+            if (result.success) {
+                setSyncLogs(prev => [{ id: logId, timestamp: new Date(), status: 'success', message: `Sync succeeded: ${product.name} on ${marketplace}` }, ...prev]);
+                toast.success(`${product.name} synced to ${marketplace}`);
+            } else {
+                setSyncLogs(prev => [{ id: logId, timestamp: new Date(), status: 'error', message: `${marketplace}: ${result.error || 'Sync returned failure'}` }, ...prev]);
+                toast.error(`Sync to ${marketplace} failed: ${result.error || 'Unknown error'}`);
+            }
+        } catch (error: any) {
             console.error(`Error updating ${marketplace}:`, error);
-            alert(`Failed to update ${product.name} on ${marketplace}. Please try again.`);
+            setSyncLogs(prev => [{ id: logId, timestamp: new Date(), status: 'error', message: `${marketplace}: ${error?.message || 'Sync failed for ' + product.name}` }, ...prev]);
+            toast.error(`Failed to update ${product.name} on ${marketplace}. Please try again.`);
+        } finally {
+            setSyncingItems(prev => ({ ...prev, [itemKey]: false }));
         }
     };
     
@@ -370,15 +368,25 @@ const MarketplaceStockTab: React.FC<{ store: AppStore, marketplace: string, mark
                                         <td className="p-4">
                                             <button
                                                 onClick={() => handleUpdateToMarketplace(product, variant)}
-                                                disabled={isUpdateDisabled(getProductStatus(product))}
-                                                className={`px-3 py-1.5 text-sm rounded-lg font-medium transition-colors ${
-                                                    isUpdateDisabled(getProductStatus(product))
+                                                disabled={isUpdateDisabled(getProductStatus(product)) || syncingItems[`${product.id}-${variant.id}`]}
+                                                className={`px-3 py-1.5 text-sm rounded-lg font-medium transition-colors inline-flex items-center gap-2 ${
+                                                    isUpdateDisabled(getProductStatus(product)) || syncingItems[`${product.id}-${variant.id}`]
                                                         ? 'bg-slate-200 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
                                                         : 'bg-indigo-600 hover:bg-indigo-700 text-white'
                                                 }`}
                                                 title={getProductStatus(product) === 'Posted' ? 'No update needed' : ''}
                                             >
-                                                {getProductStatus(product) === 'Posted' ? 'Up to Date' : 'Update'}
+                                                {syncingItems[`${product.id}-${variant.id}`] ? (
+                                                    <>
+                                                        <svg className="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                                                        </svg>
+                                                        Syncing...
+                                                    </>
+                                                ) : (
+                                                    getProductStatus(product) === 'Posted' ? 'Up to Date' : 'Update'
+                                                )}
                                             </button>
                                         </td>
                                     </tr>
@@ -400,6 +408,32 @@ const MarketplaceStockTab: React.FC<{ store: AppStore, marketplace: string, mark
                     <p className="text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                         No products are assigned to {marketplaceDetails ? marketplaceDetails.label : marketplace} yet. Assign products to this marketplace in the Product Profile.
                     </p>
+                </div>
+            )}
+
+            {/* Sync History Log */}
+            {syncLogs.length > 0 && (
+                <div className="border-t border-slate-200 dark:border-slate-700">
+                    <div className="p-4">
+                        <h3 className="text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">Sync History</h3>
+                        <div className="max-h-48 overflow-y-auto space-y-1">
+                            {syncLogs.map(log => (
+                                <div key={log.id} className="flex items-start gap-2 text-xs">
+                                    <span className="text-slate-400 whitespace-nowrap font-mono">
+                                        {log.timestamp.toLocaleTimeString()}
+                                    </span>
+                                    {log.status === 'success' ? (
+                                        <svg className="w-3.5 h-3.5 mt-0.5 text-green-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+                                    ) : (
+                                        <svg className="w-3.5 h-3.5 mt-0.5 text-red-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                                    )}
+                                    <span className={log.status === 'success' ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}>
+                                        {log.message}
+                                    </span>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
                 </div>
             )}
         </div>

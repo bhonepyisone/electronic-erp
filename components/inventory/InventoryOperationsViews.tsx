@@ -1267,7 +1267,7 @@ const StockRecheckView: React.FC<{ store: AppStore }> = ({ store }) => {
             p.category.toLowerCase().includes(term) ||
             p.variants.some(v => 
                 (v.sku && v.sku.toLowerCase().includes(term)) ||
-                (v.barcode && v.barcode.toLowerCase().includes(term))
+                (v.sku && v.sku.toLowerCase().includes(term))
             )
         );
     }, [products, searchTerm]);

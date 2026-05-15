@@ -3,6 +3,7 @@ type ImportColumnSection =
   | 'Product Marketing'
   | 'Product Flags'
   | 'Variant Identity'
+  | 'Item Tracking'
   | 'Device Profile'
   | 'QC & Inventory'
   | 'Pricing'
@@ -61,13 +62,14 @@ export const PRODUCT_IMPORT_TEMPLATE_COLUMNS: ProductImportTemplateColumn[] = [
   { key: 'variantId', label: 'Variant ID', section: 'Variant Identity', required: true, width: 18, hint: 'Required row key for grouping variant rows.', example: 'V-LEN-T14-G5-16-512' },
   { key: 'variantName', label: 'Variant Name', section: 'Variant Identity', width: 20, hint: 'Variant label shown in inventory.', example: '16GB / 512GB' },
   { key: 'sku', label: 'SKU', section: 'Variant Identity', width: 18, hint: 'Optional SKU code.', example: 'LEN-T14G5-16-512' },
-  { key: 'barcode', label: 'Barcode', section: 'Variant Identity', width: 18, hint: 'Barcode or scannable code.', example: '8851204500012' },
-  { key: 'rfidTag', label: 'RFID Tag', section: 'Variant Identity', width: 18, hint: 'Optional RFID identifier.', example: 'RFID-000234' },
-  { key: 'serialNumber', label: 'Serial Number', section: 'Variant Identity', width: 18, hint: 'If provided, import treats the row as a single tracked unit.', example: 'PF-ABC12345' },
   { key: 'batchNumber', label: 'Batch Number', section: 'Variant Identity', width: 18, hint: 'Optional batch reference.', example: 'BATCH-202603' },
   { key: 'expiryDate', label: 'Expiry Date', section: 'Variant Identity', width: 14, hint: 'Optional expiry date text.', example: '2027-03-25' },
   { key: 'warranty', label: 'Warranty', section: 'Variant Identity', width: 16, hint: 'Warranty text shown on product.', example: '30 Days' },
   { key: 'notes', label: 'Variant Notes', section: 'Variant Identity', width: 28, hint: 'Internal notes for the variant.', example: 'Minor lid wear, fully tested' },
+
+  { key: 'barcode', label: 'Barcode', section: 'Item Tracking', width: 18, hint: 'Scannable barcode for this individual item. Unique per unit.', example: '8851204500012' },
+  { key: 'serialNumber', label: 'Serial Number', section: 'Item Tracking', width: 18, hint: 'If provided, import treats the row as a single tracked unit.', example: 'PF-ABC12345' },
+  { key: 'rfidTag', label: 'RFID Tag', section: 'Item Tracking', width: 18, hint: 'Optional RFID identifier for this individual item.', example: 'RFID-000234' },
 
   { key: 'processor', label: 'Processor', section: 'Device Profile', width: 22, hint: 'CPU model.', example: 'Intel Core Ultra 7 155U' },
   { key: 'cores', label: 'CPU Cores', section: 'Device Profile', width: 12, hint: 'Numeric core count.', example: '12' },
@@ -123,7 +125,9 @@ export const PRODUCT_IMPORT_TEMPLATE_COLUMNS: ProductImportTemplateColumn[] = [
   { key: 'variantMarketingTitle', label: 'Variant Marketing Title', section: 'Variant Marketing', width: 24, hint: 'Variant-specific marketing title.', example: 'ThinkPad T14 16GB / 512GB' },
   { key: 'variantMarketingDescription', label: 'Variant Marketing Description', section: 'Variant Marketing', width: 36, hint: 'Variant-specific marketing description.', example: 'Smooth multitasking setup with balanced storage and RAM.' },
   { key: 'variantMarketingTags', label: 'Variant Marketing Tags', section: 'Variant Marketing', width: 26, hint: 'Separate tags with semicolons.', example: '16gb ram;512gb ssd;ready stock' },
-  { key: 'variantSocialMediaCaption', label: 'Variant Social Caption', section: 'Variant Marketing', width: 32, hint: 'Variant-specific social caption.', example: 'Fast-moving spec. Reserve before it sells out.' }
+  { key: 'variantSocialMediaCaption', label: 'Variant Social Caption', section: 'Variant Marketing', width: 32, hint: 'Variant-specific social caption.', example: 'Fast-moving spec. Reserve before it sells out.' },
+  { key: 'marketingCover', label: 'Marketing Cover', section: 'Variant Marketing', width: 28, hint: 'Hero/cover image URL for this variant.', example: 'https://img.example.com/cover.jpg' },
+  { key: 'marketingPhotos', label: 'Marketing Photos', section: 'Variant Marketing', width: 32, hint: 'Separate multiple image URLs with semicolons (max 6).', example: 'https://img.example.com/photo1.jpg;https://img.example.com/photo2.jpg' }
 ];
 
 export const PRODUCT_IMPORT_TEMPLATE_HEADERS = PRODUCT_IMPORT_TEMPLATE_COLUMNS.map((column) => column.key);

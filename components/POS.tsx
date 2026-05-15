@@ -231,11 +231,10 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
     const normalizedCode = code.trim();
     if (!normalizedCode) return;
 
-    // First, check for exact barcode/SKU match
+    // First, check for exact SKU match
     let product = posScannableProducts.find(p => 
         p.variants.some(v => 
-            (v.barcode && v.barcode.toLowerCase() === normalizedCode.toLowerCase()) || 
-            (v.sku && v.sku.toLowerCase() === normalizedCode.toLowerCase())
+            v.sku && v.sku.toLowerCase() === normalizedCode.toLowerCase()
         )
     );
 
@@ -301,8 +300,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
     
     if (product) {
         const variant = product.variants.find(v => 
-            (v.barcode && v.barcode.toLowerCase() === normalizedCode.toLowerCase()) || 
-            (v.sku && v.sku.toLowerCase() === normalizedCode.toLowerCase())
+            v.sku && v.sku.toLowerCase() === normalizedCode.toLowerCase()
         );
         
         if (variant) {
@@ -414,8 +412,7 @@ const POS: React.FC<{ store: AppStore }> = ({ store }) => {
         (
          p.name.toLowerCase().includes(normalizedProductSearch) ||
           p.variants.some(v =>
-           v.sku?.toLowerCase().includes(normalizedProductSearch) ||
-           v.barcode?.toLowerCase().includes(normalizedProductSearch)
+          v.sku?.toLowerCase().includes(normalizedProductSearch)
           )
         )
       ).sort((a, b) => {

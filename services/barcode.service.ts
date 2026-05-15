@@ -75,9 +75,7 @@ export class BarcodeService {
     // Search all products and variants
     for (const product of config.products) {
       for (const variant of product.variants) {
-        const matches = 
-          (variant.barcode && variant.barcode.toLowerCase() === normalizedCode) ||
-          (variant.sku && variant.sku.toLowerCase() === normalizedCode);
+        const matches = variant.sku && variant.sku.toLowerCase() === normalizedCode;
 
         if (matches) {
           const branchStock = variant.branchStock || {};
@@ -90,7 +88,7 @@ export class BarcodeService {
               productId: product.id,
               name: product.name,
               sku: variant.sku || '',
-              barcode: variant.barcode || '',
+              barcode: variant.sku || '',
               variantId: variant.id,
               variantName: variant.name,
               price: variant.salePrice,
@@ -117,7 +115,7 @@ export class BarcodeService {
             productId: product.id,
             name: product.name,
             sku: variant.sku || '',
-            barcode: variant.barcode || '',
+            barcode: variant.sku || '',
             variantId: variant.id,
             variantName: variant.name,
             price: variant.salePrice,
@@ -173,10 +171,9 @@ export class BarcodeService {
 
     for (const product of products) {
       for (const variant of product.variants) {
-        const matchesBarcode = variant.barcode && variant.barcode.toLowerCase() === normalizedCode;
         const matchesSku = variant.sku && variant.sku.toLowerCase() === normalizedCode;
         
-        if (matchesBarcode || matchesSku) {
+        if (matchesSku) {
           matches.push({ product, variant });
         }
       }
@@ -206,10 +203,9 @@ export class BarcodeService {
       for (const variant of product.variants) {
         if (variant.id === excludeVariantId) continue;
         
-        const matchesBarcode = variant.barcode && variant.barcode.toLowerCase() === normalizedCode;
         const matchesSku = variant.sku && variant.sku.toLowerCase() === normalizedCode;
         
-        if (matchesBarcode || matchesSku) {
+        if (matchesSku) {
           return true;
         }
       }

@@ -250,7 +250,7 @@ export const ProductView: React.FC<ProductViewProps> = ({ productId }) => {
                   <div>
                     <h4 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{variant.name || `Variant ${index + 1}`}</h4>
                     <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                      SKU: {renderValue(variant.sku)} · Barcode: {renderValue(variant.barcode)}
+                      SKU: {renderValue(variant.sku)} · Barcode: {renderValue(variant.sku)}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -276,8 +276,6 @@ export const ProductView: React.FC<ProductViewProps> = ({ productId }) => {
                   <DetailItem label="Wholesale Price" value={formatCurrency(variant.wholesalePrice || 0, currencyConfig)} />
                   <DetailItem label="Ecommerce Price" value={variant.ecommercePrice != null ? formatCurrency(variant.ecommercePrice, currencyConfig) : 'N/A'} />
                   <DetailItem label="Warranty" value={renderValue(variant.warranty)} />
-                  <DetailItem label="Serial Number" value={renderValue(variant.serialNumber)} />
-                  <DetailItem label="RFID Tag" value={renderValue(variant.rfidTag)} />
                   <DetailItem label="Batch Number" value={renderValue(variant.batchNumber)} />
                   <DetailItem label="Expiry Date" value={renderValue(variant.expiryDate)} />
                   <DetailItem label="Processor" value={renderValue(variant.processor)} />

@@ -281,30 +281,13 @@ const mergeSkuBarcodeSerial = (
   warnings: string[],
   context: string
 ) => {
-  if (incoming.serialNumber) {
+  if (incoming.trackSerials) {
     existing.trackSerials = true;
   }
   if (existing.sku && incoming.sku && existing.sku !== incoming.sku) {
     warnings.push(`${context}: conflicting SKU "${existing.sku}" vs "${incoming.sku}" (kept first).`);
   }
   if (!existing.sku && incoming.sku) existing.sku = incoming.sku;
-
-  if (existing.barcode && incoming.barcode && existing.barcode !== incoming.barcode) {
-    warnings.push(`${context}: conflicting barcode "${existing.barcode}" vs "${incoming.barcode}" (kept first).`);
-  }
-  if (!existing.barcode && incoming.barcode) existing.barcode = incoming.barcode;
-
-  if (incoming.serialNumber) {
-    if (existing.serialNumber && existing.serialNumber !== incoming.serialNumber) {
-      warnings.push(`${context}: conflicting serial "${existing.serialNumber}" vs "${incoming.serialNumber}" (stored per item).`);
-    }
-    existing.serialNumber = existing.serialNumber || undefined;
-  } else {
-    if (existing.serialNumber && incoming.serialNumber && existing.serialNumber !== incoming.serialNumber) {
-      warnings.push(`${context}: conflicting serial "${existing.serialNumber}" vs "${incoming.serialNumber}" (kept first).`);
-    }
-    if (!existing.serialNumber && incoming.serialNumber) existing.serialNumber = incoming.serialNumber;
-  }
 };
 
 const groupBulkImportedProducts = (products: Product[], warnings: string[]) => {
@@ -518,9 +501,6 @@ export function parseProductsFromImportTable(
         productId: product.id,
         name: data.variantName || 'Default',
         sku: data.sku || undefined,
-        barcode: data.barcode || undefined,
-        rfidTag: data.rfidTag || undefined,
-        serialNumber: rowHasSerial ? undefined : data.serialNumber || undefined,
         trackSerials: rowHasSerial || undefined,
         processor: data.processor || undefined,
         cores: toNumber(data.cores),
@@ -693,7 +673,6 @@ export function parseProductsFromImportTable(
             productId: id,
             name: 'Default',
             sku: data.SKU || undefined,
-            barcode: data.Barcode || undefined,
             costPrice: toNumber(data['Cost Price']) ?? 0,
             salePrice: toNumber(data['Sale Price']) ?? 0,
             wholesalePrice: toNumber(data['Wholesale Price']) ?? 0,

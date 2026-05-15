@@ -26,7 +26,7 @@ const buildFallbackIndividualItems = (existingVariant: any, itemCount: number) =
         variantCopy.availableItems.push(itemId);
     }
 
-    const baseIdentifier = existingVariant.barcode || existingVariant.sku || existingVariant.id;
+    const baseIdentifier = existingVariant.sku || existingVariant.id;
 
     const existingNumbers = (existingVariant.individualItems || [])
         .map((item: any) => {
@@ -87,8 +87,6 @@ const buildFallbackIndividualItems = (existingVariant: any, itemCount: number) =
                 bodyCPhoto: existingVariant.bodyCPhoto,
                 bodyDPhoto: existingVariant.bodyDPhoto,
                 warranty: existingVariant.warranty,
-                serialNumber: existingVariant.serialNumber,
-                rfidTag: existingVariant.rfidTag,
                 batchNumber: existingVariant.batchNumber,
                 expiryDate: existingVariant.expiryDate,
                 sold: false,

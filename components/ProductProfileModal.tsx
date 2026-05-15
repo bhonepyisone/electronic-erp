@@ -1,6 +1,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { AppStore, Product, ProductVariant, ProductHistoryEntry } from '../types';
+import type { AppStore, Product, ProductVariant, ProductHistoryEntry, Marketplace } from '../types';
+import { getEnabledMarketplaces, getMarketplaceWithConfig } from '../services/firestore/marketplace.service';
+import { executeRequest } from '../utils/marketplace/UniversalMarketplaceService';
 import CompactTabs from './CompactTabs';
 import CompactFilterBar, { CompactFilterChipGroup, CompactFilterField, CompactFilterInput, CompactFilterSelect } from './CompactFilterBar';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
@@ -60,6 +62,14 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
     
     // Store the original product data for comparison
     const originalProductRef = useRef(product);
+    
+    const [availableMarketplaces, setAvailableMarketplaces] = useState<Marketplace[]>([]);
+
+    useEffect(() => {
+        getEnabledMarketplaces()
+            .then(setAvailableMarketplaces)
+            .catch(err => console.error('Failed to load marketplaces:', err));
+    }, []);
     
     const handleCopy = (text: string | undefined) => {
         if (!text) return;
@@ -129,6 +139,16 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
     const defaultNewProductStatus: Product['productStatus'] = 'Ready';
     const defaultNewCondition: NonNullable<Product['condition']> = 'Used';
 
+    const VARIANT_SPEC_FIELD_KEYS: (keyof ProductVariant)[] = [
+        'processor', 'cores', 'ramSlot1', 'ramSlot2', 'ramSlot3', 'ramSlot4',
+        'storage', 'storageUpgrade', 'graphicsGpu', 'resolution', 'touchscreen',
+        'webcam', 'backlitKb', 'fingerprint', 'wifiStandard', 'portType', 'simNetwork',
+        'batteryHealth', 'batteryCycles', 'designCapacity', 'fullChargeCap', 'os',
+        'keyboardTest', 'displayTest', 'portsTest', 'speakerTest', 'micTest', 'cameraTest',
+        'bodyAPhoto', 'bodyBPhoto', 'bodyCPhoto', 'bodyDPhoto', 'warranty', 'notes',
+        'batchNumber', 'expiryDate'
+    ];
+
     const hydrateIndividualItem = (
         item: ProductIndividualItem,
         variant: ProductVariant,
@@ -170,8 +190,8 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         bodyCPhoto: item.bodyCPhoto ?? variant.bodyCPhoto ?? '',
         bodyDPhoto: item.bodyDPhoto ?? variant.bodyDPhoto ?? '',
         warranty: item.warranty ?? variant.warranty ?? '',
-        serialNumber: item.serialNumber ?? variant.serialNumber ?? '',
-        rfidTag: item.rfidTag ?? variant.rfidTag ?? '',
+        serialNumber: item.serialNumber ?? '',
+        rfidTag: item.rfidTag ?? '',
         batchNumber: item.batchNumber ?? variant.batchNumber ?? '',
         expiryDate: item.expiryDate ?? variant.expiryDate ?? '',
         condition: item.condition ?? variant.condition ?? fallbackCondition ?? product?.condition ?? defaultNewCondition,
@@ -329,7 +349,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         // Use sourceVariant (has ALL spec fields) or fall back to variant parameter
         const fullVariant = sourceVariant || variant;
 
-        const baseIdentifier = variant.barcode || variant.sku;
+        const baseIdentifier = variant.sku;
         const existingItems = (variant.individualItems || []).map((item) => hydrateIndividualItem(item, variant, formData.condition));
         const soldItemIds = new Set((variant.soldItems || []).filter(Boolean));
         const preservedSoldItems = existingItems.filter((item) => item.sold || soldItemIds.has(item.id));
@@ -376,14 +396,18 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             bodyDPhoto: currentVariant.bodyDPhoto,
             warranty: currentVariant.warranty,
             notes: currentVariant.notes,
-            serialNumber: currentVariant.serialNumber,
-            rfidTag: currentVariant.rfidTag,
             batchNumber: currentVariant.batchNumber,
             expiryDate: currentVariant.expiryDate,
         };
         const firstExistingItem = existingItems.find(item => !item.sold) || {};
-        // Merge: first existing item takes priority, then current variant's deprecated fields
-        const specTemplate = { ...variantSpecFields, ...firstExistingItem };
+        // Only extract spec fields from firstExistingItem; never copy identity fields (id, barcode, sold, condition, etc.)
+        const specTemplate = { ...variantSpecFields };
+        for (const key of VARIANT_SPEC_FIELD_KEYS) {
+            const firstVal = (firstExistingItem as any)[key];
+            if (firstVal !== undefined && firstVal !== null && firstVal !== '') {
+                (specTemplate as any)[key] = firstVal;
+            }
+        }
 
         // Debug logging removed
 
@@ -484,7 +508,8 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
 
             return nextItems.some((item, itemIndex) => {
                 const currentItem = currentItems[itemIndex];
-                return !currentItem || currentItem.id !== item.id || currentItem.barcode !== item.barcode;
+                if (!currentItem || currentItem.id !== item.id || currentItem.barcode !== item.barcode) return true;
+                return VARIANT_SPEC_FIELD_KEYS.some((key) => (currentItem as any)[key] !== (item as any)[key]);
             });
         });
 
@@ -520,7 +545,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         const resolvedItem = options?.item ? hydrateIndividualItem(options.item, variant, formData.condition) : undefined;
         // Individual item takes priority, then variant fallback
         const specSource = resolvedItem ?? variant;
-        const barcode = normalizeLabelField(options?.barcode || resolvedItem?.barcode || variant.barcode || variant.sku || '');
+        const barcode = normalizeLabelField(options?.barcode || resolvedItem?.barcode || variant.sku || '');
 
         return {
             productName: formData.name,
@@ -542,7 +567,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
     };
 
     const addLabelsForVariant = (variant: ProductVariant) => {
-        if (!variant.barcode && !variant.sku) {
+        if (!variant.sku) {
             return 0;
         }
 
@@ -562,7 +587,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
         // Use variant.quantity if availableItems is not properly set
         const itemCount = variant.quantity || 0;
         for (let i = 0; i < itemCount; i++) {
-            const itemBarcode = `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
+            const itemBarcode = `${variant.sku || 'N/A'}-${i + 1}`;
             // Pass variant as specSource by not providing an item
             addToPrintQueue(buildPrintQueuePayload(variant, { barcode: itemBarcode }));
             addedCount += 1;
@@ -643,8 +668,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
             const nextVariant = syncVariantDeviceRecords({
                 ...targetVariant,
                 productId,
-                sku: targetVariant.sku || generateSku(),
-                barcode: targetVariant.barcode || generateBarcode()
+                sku: targetVariant.sku || generateSku()
             }, targetVariant);
             newVariants[index] = nextVariant;
 
@@ -673,7 +697,6 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                 ...variant,
                 productId: variant.productId || product?.id || generateProductId(),
                 sku: variant.sku || generateSku(),
-                barcode: variant.barcode || generateBarcode(),
                 trackSerials: true
             }, variant);
 
@@ -1401,249 +1424,36 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                 {/* Marketplace Targets */}
                                 <div className="md:col-span-2">
                                     <label className="block text-sm font-medium mb-1">Marketplace Targets</label>
-                                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Shopee-Laptops')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Shopee-Laptops'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Shopee-Laptops') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-orange-600 rounded focus:ring-orange-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Shopee-Laptops</div>
-                                                <div className="text-xs text-slate-500">Laptop marketplace</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Shopee-Parts')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Shopee-Parts'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Shopee-Parts') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-orange-600 rounded focus:ring-orange-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Shopee-Parts</div>
-                                                <div className="text-xs text-slate-500">Parts marketplace</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Lazada-Laptops')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Lazada-Laptops'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Lazada-Laptops') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-blue-600 rounded focus:ring-blue-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Lazada-Laptops</div>
-                                                <div className="text-xs text-slate-500">Laptop marketplace</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Lazada-Parts')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Lazada-Parts'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Lazada-Parts') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-blue-600 rounded focus:ring-blue-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Lazada-Parts</div>
-                                                <div className="text-xs text-slate-500">Parts marketplace</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Shopee-Casterly')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Shopee-Casterly'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Shopee-Casterly') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-orange-600 rounded focus:ring-orange-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Shopee-Casterly</div>
-                                                <div className="text-xs text-slate-500">Casterly branded items</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Lazada-Casterly')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Lazada-Casterly'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Lazada-Casterly') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-blue-600 rounded focus:ring-blue-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Lazada-Casterly</div>
-                                                <div className="text-xs text-slate-500">Casterly branded items</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Tiktok-Casterly')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Tiktok-Casterly'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Tiktok-Casterly') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-purple-600 rounded focus:ring-purple-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Tiktok-Casterly</div>
-                                                <div className="text-xs text-slate-500">Casterly branded items</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Meta-JM505')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Meta-JM505'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Meta-JM505') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-blue-500 rounded focus:ring-blue-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Meta-JM505</div>
-                                                <div className="text-xs text-slate-500">JM505 branded items</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Ebay-JM505')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Ebay-JM505'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Ebay-JM505') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-gray-600 rounded focus:ring-gray-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Ebay-JM505</div>
-                                                <div className="text-xs text-slate-500">JM505 branded items</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Amazon-JM505')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Amazon-JM505'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Amazon-JM505') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-yellow-600 rounded focus:ring-yellow-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Amazon-JM505</div>
-                                                <div className="text-xs text-slate-500">JM505 branded items</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Ebay-Casterly')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Ebay-Casterly'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Ebay-Casterly') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-gray-600 rounded focus:ring-gray-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Ebay-Casterly</div>
-                                                <div className="text-xs text-slate-500">Casterly branded items</div>
-                                            </div>
-                                        </label>
-                                        <label className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
-                                            <input 
-                                                type="checkbox" 
-                                                checked={formData.marketplaceTargets?.includes('Amazon-Casterly')}
-                                                onChange={(e) => {
-                                                    const targets = formData.marketplaceTargets || [];
-                                                    if (e.target.checked) {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, 'Amazon-Casterly'] }));
-                                                    } else {
-                                                        setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== 'Amazon-Casterly') }));
-                                                    }
-                                                }}
-                                                className="form-checkbox h-5 w-5 text-yellow-600 rounded focus:ring-yellow-500"
-                                                disabled={readOnly}
-                                            />
-                                            <div>
-                                                <div className="font-medium">Amazon-Casterly</div>
-                                                <div className="text-xs text-slate-500">Casterly branded items</div>
-                                            </div>
-                                        </label>
-                                    </div>
-                                    <p className="text-xs text-slate-500 mt-2">Select which marketplaces this product should appear on. All products will appear on Meta and TikTok by default.</p>
+                                    {availableMarketplaces.length === 0 ? (
+                                        <p className="text-sm text-slate-500 italic">No marketplaces enabled. Add marketplaces in Settings.</p>
+                                    ) : (
+                                        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                                            {availableMarketplaces.map(mp => (
+                                                <label key={mp.key} className="flex items-center gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
+                                                    <input 
+                                                        type="checkbox" 
+                                                        checked={formData.marketplaceTargets?.includes(mp.key)}
+                                                        onChange={(e) => {
+                                                            const targets = formData.marketplaceTargets || [];
+                                                            if (e.target.checked) {
+                                                                setFormData(prev => ({ ...prev, marketplaceTargets: [...targets, mp.key] }));
+                                                            } else {
+                                                                setFormData(prev => ({ ...prev, marketplaceTargets: targets.filter(t => t !== mp.key) }));
+                                                            }
+                                                        }}
+                                                        className="form-checkbox h-5 w-5 rounded focus:ring-indigo-500"
+                                                        style={{ color: mp.color || '#6366f1' }}
+                                                        disabled={readOnly}
+                                                    />
+                                                    <div>
+                                                        <div className="font-medium">{mp.label || mp.key}</div>
+                                                        <div className="text-xs text-slate-500">{mp.platform} &middot; {mp.brand}</div>
+                                                    </div>
+                                                </label>
+                                            ))}
+                                        </div>
+                                    )}
+                                    <p className="text-xs text-slate-500 mt-2">Select which marketplaces this product should target.</p>
                                 </div>
                                 
                                 {/* Sales Type */}
@@ -1824,10 +1634,10 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                         <label className="block text-sm font-medium mb-1">Serial Number</label>
                                                         <input
                                                             type="text"
-                                                            value={selectedItem ? (selectedItem.serialNumber || '') : (variant.serialNumber || '')}
+                                                            value={selectedItem ? (selectedItem.serialNumber || '') : ''}
                                                             onChange={(e) => selectedItem
                                                                 ? handleIndividualItemChange(index, selectedItem.id, 'serialNumber', e.target.value)
-                                                                : handleVariantChange(index, 'serialNumber', e.target.value)}
+                                                                : undefined}
                                                             className="input-field w-full"
                                                             disabled={readOnly}
                                                         />
@@ -2280,22 +2090,6 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                             </div>
                                             <div className="text-xs text-slate-500 mt-1">Auto-generated: {generateSku()}</div>
                                         </div>
-                                        <div>
-                                            <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Barcode</label>
-                                            <div className="flex gap-2">
-                                                <input type="text" value={variant.barcode} onChange={e => handleVariantChange(index, 'barcode', e.target.value)} className="input-field w-full px-3 py-2 font-mono" disabled={readOnly} />
-                                                {!readOnly && !variant.barcode && (
-                                                    <button 
-                                                        onClick={() => autoFillVariantIds(index)}
-                                                        className="btn btn-secondary btn-sm"
-                                                        title="Auto-fill Barcode"
-                                                    >
-                                                        Auto
-                                                    </button>
-                                                )}
-                                            </div>
-                                            <div className="text-xs text-slate-500 mt-1">Auto-generated: {generateBarcode()}</div>
-                                        </div>
                                         <div className="md:col-span-4">
                                             <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-700 dark:bg-slate-900/30">
                                                 <label className="flex items-center gap-2">
@@ -2317,12 +2111,6 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                 </div>
                                             </div>
                                         </div>
-                                        {!!variant.trackSerials && (
-                                            <div>
-                                                <label className="block text-xs font-bold uppercase text-slate-500 mb-1">RFID Tag</label>
-                                                <input type="text" value={variant.rfidTag} onChange={e => handleVariantChange(index, 'rfidTag', e.target.value)} className="input-field w-full px-3 py-2" disabled={readOnly} placeholder="e.g. RFID123456789" />
-                                            </div>
-                                        )}
                                         <div>
                                             <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Warranty</label>
                                             <input type="text" value={variant.warranty} onChange={e => handleVariantChange(index, 'warranty', e.target.value)} className="input-field w-full px-3 py-2" disabled={readOnly} placeholder="e.g. 1 Year" />
@@ -2656,20 +2444,21 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                         {showAdvanced && <th className="p-3 text-center">Serial Number</th>}
                                                         {showAdvanced && <th className="p-3 text-center">Location Notes</th>}
                                                         <th className="p-3 text-center">Print</th>
+                                                        <th className="p-3 text-center">Share</th>
                                                     </tr>
                                                 </thead>
                                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
                                                     {(variant.availableItems && Array.isArray(variant.availableItems) ? variant.availableItems.length : variant.quantity) > 100 ? (
                                                         // Show summary view for large quantities to prevent performance issues
                                                         <tr className="hover:bg-slate-50 dark:hover:bg-slate-800">
-                                                            <td colSpan={(showAdvanced ? 5 : 3) + (hasTrackedItems ? 1 : 0)} className="p-4 text-center">
+                                                            <td colSpan={(showAdvanced ? 5 : 3) + (hasTrackedItems ? 1 : 0) + 1} className="p-4 text-center">
                                                                 <div className="text-slate-600 dark:text-slate-300">
                                                                     Large quantity detected ({(variant.availableItems && Array.isArray(variant.availableItems) ? variant.availableItems.length : variant.quantity)} items). Individual tracking skipped for performance.
                                                                     <br />
                                                                     <button 
                                                                         onClick={() => {
                                                                             // Bulk print functionality for large quantities
-                                                                            if (!variant.barcode && !variant.sku) {
+                                                                            if (!variant.sku) {
                                                                                 alert('Please set barcode or SKU first');
                                                                                 return;
                                                                             }
@@ -2691,7 +2480,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                                 // Fallback to the old behavior if no individual items exist
                                                                                 const itemCount = (variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity;
                                                                                 for (let i = 0; i < itemCount; i++) {
-                                                                                    const itemBarcode = `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
+                                                                                    const itemBarcode = `${variant.sku || 'N/A'}-${i + 1}`;
                                                                                     
                                                                                     addToPrintQueue(buildPrintQueuePayload(variant, { barcode: itemBarcode }));
                                                                                     addedCount += 1;
@@ -2725,7 +2514,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                         // Render individual items only for small quantities
                                                         hasTrackedItems ? visibleTrackedItems.map((currentItem, i) => {
                                                             const currentIndex = variant.individualItems?.findIndex((item) => item.id === currentItem.id) ?? i;
-                                                            const itemBarcode = currentItem?.barcode || `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
+                                                            const itemBarcode = currentItem?.barcode || `${variant.sku || 'N/A'}-${i + 1}`;
                                                             const isSelectedRow = currentItem?.id === (getSelectedIndividualItem(variant, index)?.id || '');
                                                             return (
                                                                 <tr key={currentItem.id} className={`${isSelectedRow ? 'bg-indigo-50 dark:bg-indigo-900/20' : 'hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
@@ -2818,7 +2607,7 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                                     value={currentItem?.serialNumber || ''} 
                                                                                     onChange={e => currentItem
                                                                                         ? handleIndividualItemChange(index, currentItem.id, 'serialNumber', e.target.value)
-                                                                                        : handleVariantChange(index, 'serialNumber', e.target.value)}
+                                                                                        : undefined}
                                                                                     className="input-field w-full px-2 py-1.5 text-sm"
                                                                                     placeholder="Serial #"
                                                                                 />
@@ -2866,10 +2655,28 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                             </svg>
                                                                         </button>
                                                                     </td>
+                                                                    <td className="p-3 text-center">
+                                                                        <a
+                                                                            href={`https://wa.me/?text=${encodeURIComponent(
+                                                                                `*${formData.name || product?.name}*\n` +
+                                                                                `• Processor: ${currentItem.processor || variant.processor || 'N/A'}\n` +
+                                                                                `• RAM: ${currentItem.ramSlot1 || variant.ramSlot1 || 'N/A'}\n` +
+                                                                                `• Storage: ${currentItem.storage || variant.storage || 'N/A'}\n` +
+                                                                                `• Price: ₱${(currentItem as any).salePrice || variant.salePrice || 'N/A'}\n` +
+                                                                                (formData.images?.[0] ? `\n📸 ${formData.images[0]}` : '')
+                                                                            )}`}
+                                                                            target="_blank"
+                                                                            rel="noopener noreferrer"
+                                                                            className="p-2 text-green-500 hover:text-green-600 hover:bg-green-50 dark:hover:bg-green-900/30 rounded-lg transition-colors inline-block"
+                                                                            title="Share to WhatsApp"
+                                                                        >
+                                                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 24 24" fill="#25D366"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>
+                                                                        </a>
+                                                                    </td>
                                                                 </tr>
                                                             );
                                                         }) : Array.from({ length: (variant.availableItems && Array.isArray(variant.availableItems)) ? variant.availableItems.length : variant.quantity }, (_, i) => {
-                                                            const itemBarcode = `${variant.barcode || variant.sku || 'N/A'}-${i + 1}`;
+                                                            const itemBarcode = `${variant.sku || 'N/A'}-${i + 1}`;
                                                             return (
                                                                 <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800">
                                                                     <td className="p-3 text-center font-medium">{i + 1}</td>
@@ -2903,6 +2710,23 @@ const ProductProfileModal: React.FC<ProductProfileModalProps> = ({ product, onCl
                                                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
                                                                             </svg>
                                                                         </button>
+                                                                    </td>
+                                                                    <td className="p-3 text-center">
+                                                                        <a
+                                                                            href={`https://wa.me/?text=${encodeURIComponent(
+                                                                                `*${formData.name || product?.name}*\n` +
+                                                                                `• SKU: ${variant.sku || 'N/A'}\n` +
+                                                                                `• Variant: ${variant.name}\n` +
+                                                                                `• Price: ₱${variant.salePrice || 'N/A'}\n` +
+                                                                                (formData.images?.[0] ? `\n📸 ${formData.images[0]}` : '')
+                                                                            )}`}
+                                                                            target="_blank"
+                                                                            rel="noopener noreferrer"
+                                                                            className="p-2 text-green-500 hover:text-green-600 hover:bg-green-50 dark:hover:bg-green-900/30 rounded-lg transition-colors inline-block"
+                                                                            title="Share to WhatsApp"
+                                                                        >
+                                                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 24 24" fill="#25D366"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>
+                                                                        </a>
                                                                     </td>
                                                                 </tr>
                                                             );
@@ -3337,9 +3161,69 @@ ${formData.description?.substring(0, 150)}${formData.description && formData.des
                                                         disabled={readOnly}
                                                     />
                                                 </div>
+                                                
+                                                <div className="mt-3">
+                                                    <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Marketing Cover Image URL</label>
+                                                    <input
+                                                        type="text"
+                                                        value={variant.marketingCover || ''}
+                                                        onChange={(e) => handleVariantChange(index, 'marketingCover', e.target.value)}
+                                                        className="input-field w-full px-3 py-2"
+                                                        placeholder="e.g. https://img.example.com/cover.jpg"
+                                                        disabled={readOnly}
+                                                    />
+                                                </div>
+                                                
+                                                <div className="mt-3">
+                                                    <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Marketing Photos (URLs, one per line, max 6)</label>
+                                                    <textarea
+                                                        value={(variant.marketingPhotos || []).join('\n')}
+                                                        onChange={(e) => handleVariantChange(index, 'marketingPhotos', e.target.value.split('\n').map(url => url.trim()).filter(url => url).slice(0, 6))}
+                                                        rows={3}
+                                                        className="input-field w-full px-3 py-2"
+                                                        placeholder="https://img.example.com/photo1.jpg&#10;https://img.example.com/photo2.jpg"
+                                                        disabled={readOnly}
+                                                    />
+                                                </div>
                                             </div>
                                         ))}
                                     </div>
+                                </div>
+                            </div>
+
+                            {/* Post to Facebook */}
+                            <div className="pt-6 border-t border-slate-200 dark:border-slate-700">
+                                <h3 className="text-lg font-semibold mb-4 text-slate-800 dark:text-slate-200">Social Media Publishing</h3>
+                                <div className="flex flex-wrap gap-3">
+                                    <button
+                                        className="btn btn-primary flex items-center gap-2"
+                                        onClick={async () => {
+                                            const toastId = toast.loading('Posting to Facebook...');
+                                            try {
+                                                const marketplace = await getMarketplaceWithConfig('Meta-JM505');
+                                                if (!marketplace || !marketplace.credentials?.accessToken) {
+                                                    toast.error('Meta marketplace not configured. Add credentials in Settings.', { id: toastId });
+                                                    return;
+                                                }
+                                                const firstImage = formData.images?.[0] || '';
+                                                const result = await executeRequest('Meta-JM505', 'postToFeed', {
+                                                    message: `${formData.name}\n\n${formData.description || ''}`,
+                                                    imageUrls: firstImage ? [firstImage] : [],
+                                                    pageId: marketplace.credentials?.appKey || 'me',
+                                                });
+                                                if (result.success) {
+                                                    toast.success('Posted to Facebook successfully!', { id: toastId });
+                                                } else {
+                                                    toast.error(`Facebook post failed: ${result.error}`, { id: toastId });
+                                                }
+                                            } catch (err: any) {
+                                                toast.error(`Error posting to Facebook: ${err.message}`, { id: toastId });
+                                            }
+                                        }}
+                                    >
+                                        <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 24 24" fill="#1877F2"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
+                                        Post to Facebook Page
+                                    </button>
                                 </div>
                             </div>
                         </div>

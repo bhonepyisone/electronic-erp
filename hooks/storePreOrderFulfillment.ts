@@ -2,6 +2,7 @@ import { Timestamp, collection, doc, serverTimestamp, writeBatch } from 'firebas
 import { db } from '../firebase';
 import type { Product } from '../types';
 import { applyInventoryMovementToVariant, shouldForceProductOffline } from './inventoryMovement';
+import { executeRequest } from '../utils/marketplace/UniversalMarketplaceService';
 import { resolveProductForInventoryMutation } from '../services/firestore/product-resolution';
 
 type StoreContext = {
@@ -77,11 +78,30 @@ export const fulfillPreOrder = async (
             );
             variants[variantIndex] = movementResult.variant;
 
+            const isOffline = shouldForceProductOffline(variants);
             const nextProduct = {
                 ...workingProduct,
                 variants,
-                live: shouldForceProductOffline(variants) ? false : workingProduct.live
+                live: isOffline ? false : workingProduct.live
             };
+
+            // Sync zero stock to marketplaces for any variant with no available items
+            if (workingProduct.marketplaceTargets?.length) {
+                const targets = workingProduct.marketplaceTargets;
+                variants.forEach(v => {
+                    const availCount = (v.availableItems && Array.isArray(v.availableItems)) ? v.availableItems.length : v.quantity;
+                    if (availCount <= 0) {
+                        targets.forEach(mp => {
+                            executeRequest(mp, 'updateStock', {
+                                productId: resolvedProductId,
+                                variantId: v.id,
+                                sku: v.sku,
+                                quantity: 0,
+                            }).catch(err => console.error(`[MarketplaceSync] Failed to zero ${mp}:`, err));
+                        });
+                    }
+                });
+            }
 
             updatedProducts.set(resolvedProductId, nextProduct);
             batch.update(doc(db, 'products', resolvedProductId), { variants });

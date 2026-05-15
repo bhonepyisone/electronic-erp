@@ -751,9 +751,6 @@ export interface ProductVariant {
     name: string;
     productStatus?: 'Service' | 'Ready';
     sku?: string;
-    barcode?: string;
-    rfidTag?: string;
-    serialNumber?: string;
     trackSerials?: boolean;
     // Per-variant condition (fallback when individualItem has no condition)
     condition?: 'New' | 'Used';
@@ -860,6 +857,8 @@ export interface ProductVariant {
     marketingDescription?: string;
     marketingTags?: string[];
     socialMediaCaption?: string;
+    marketingCover?: string;          // Hero/cover image URL
+    marketingPhotos?: string[];       // Up to 6 product photos
     
     // Individual Item Tracking
     individualItems?: Array<{
@@ -1689,6 +1688,27 @@ export interface SubscriptionPayment {
     notes?: string;
 }
 
+export interface MarketplaceConfig {
+    baseUrl: string;
+    authType: 'HMAC_SHA256' | 'OAuth2' | 'Bearer';
+    endpoints: {
+        updateStock: string;
+        getOrders: string;
+    };
+    fieldMapping: {
+        quantity: string;
+        ecommercePrice: string;
+        sku?: string;
+    };
+}
+
+export interface MarketplaceCredentials {
+    appKey?: string;
+    appSecret?: string;
+    accessToken?: string;
+    tokenExpiresAt?: string; // ISO date string — when the access token expires
+}
+
 export interface Marketplace {
     key: string;
     label: string;
@@ -1696,6 +1716,8 @@ export interface Marketplace {
     brand: string;
     enabled: boolean;
     color: string;
+    config?: MarketplaceConfig;
+    credentials?: MarketplaceCredentials;
 }
 
 export interface SystemLog {
