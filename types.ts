@@ -595,10 +595,11 @@ export interface AppSettings {
         // Vozz AI Chat Settings
         vozz: {
             enabled: boolean;
-            provider: 'local' | 'google';
+            provider: 'local' | 'google' | 'openai-compatible';
             apiKey: string;
             localEndpoint: string;
             remoteEndpoint: string;
+            baseUrl?: string;
             localHost: string;
             model: string;
             temperature: number;

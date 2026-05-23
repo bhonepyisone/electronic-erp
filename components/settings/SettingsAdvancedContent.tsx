@@ -127,6 +127,7 @@ When helping staff: Be quick and practical. Focus on completing transactions eff
         enabled: true,
         provider: 'local',
         apiKey: '',
+        baseUrl: 'https://api.deepseek.com/v1',
         localEndpoint: 'http://localhost:11434',
         remoteEndpoint: '',
         localHost: '127.0.0.1',
@@ -252,6 +253,17 @@ When helping staff: Be quick and practical. Focus on completing transactions eff
                         <div className="font-medium text-sm">Google AI</div>
                         <div className="text-xs text-slate-500">Use Gemini models</div>
                     </button>
+                    <button
+                        onClick={() => setLocalSettings(prev => ({ ...prev, provider: 'openai-compatible' }))}
+                        className={`flex-1 p-3 rounded-lg border-2 transition-colors ${
+                            localSettings.provider === 'openai-compatible'
+                                ? 'border-primary bg-primary/10'
+                                : 'border-slate-200 dark:border-slate-700'
+                        }`}
+                    >
+                        <div className="font-medium text-sm">OpenAI Compatible</div>
+                        <div className="text-xs text-slate-500">Use OpenAI-compatible API</div>
+                    </button>
                 </div>
 
                 {localSettings.provider === 'local' && (
@@ -327,6 +339,52 @@ When helping staff: Be quick and practical. Focus on completing transactions eff
                                 <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
                                 <option value="gemini-1.5-flash">Gemini 1.5 Flash</option>
                             </select>
+                        </div>
+                    </div>
+                )}
+
+                {localSettings.provider === 'openai-compatible' && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Base URL</label>
+                            <input 
+                                type="text"
+                                value={localSettings.baseUrl || 'https://api.deepseek.com/v1'} 
+                                onChange={e => setLocalSettings(prev => ({ ...prev, baseUrl: e.target.value }))}
+                                className="input-field" 
+                                placeholder="https://api.deepseek.com/v1"
+                            />
+                            <p className="text-xs text-slate-500 mt-1">The base URL for the OpenAI-compatible API endpoint.</p>
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">API Key</label>
+                            <div className="relative">
+                                <input 
+                                    type={showApiKey ? 'text' : 'password'} 
+                                    value={localSettings.apiKey} 
+                                    onChange={e => setLocalSettings(prev => ({ ...prev, apiKey: e.target.value }))}
+                                    className="input-field pr-10" 
+                                    placeholder="Enter your API key"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setShowApiKey(!showApiKey)}
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1"
+                                >
+                                    <Icon name={showApiKey ? 'eye-off' : 'eye'} size={18} className="text-slate-400" />
+                                </button>
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Model Name</label>
+                            <input 
+                                type="text" 
+                                value={localSettings.model} 
+                                onChange={e => setLocalSettings(prev => ({ ...prev, model: e.target.value }))}
+                                className="input-field" 
+                                placeholder="deepseek-chat"
+                            />
+                            <p className="text-xs text-slate-500 mt-1">e.g., deepseek-chat, gpt-3.5-turbo</p>
                         </div>
                     </div>
                 )}
