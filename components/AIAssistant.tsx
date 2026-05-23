@@ -47,16 +47,6 @@ const getRemoteChatUrl = (remoteEndpoint: string): string => {
   return `${remoteEndpoint}/api/chat`;
 };
 
-const normalizeBaseUrl = (url?: string): string => {
-  const raw = (url || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
-  // Remove /chat/completions suffix and any trailing path segments (e.g., /stream) if user accidentally included them
-  let cleaned = raw.replace(/\/chat\/completions(?:\/.*)?$/i, '');
-  // Ensure the URL includes /v1 path
-  if (!cleaned.endsWith('/v1')) {
-    cleaned += '/v1';
-  }
-  return cleaned;
-};
 
 const normalizeBaseUrl = (url?: string): string => {
   const raw = (url || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
@@ -288,7 +278,10 @@ const AIAssistant: React.FC = () => {
     setIsTyping(true);
 
     const apiKey = vozzSettings?.apiKey || 'AIzaSyD7bz_lKbwL2H3r3vS1fF3bG2W1x0yZ4';
-    const model = vozzSettings?.model || (isLocalProvider ? 'qwen2.5:1.5b' : 'gemini-2.0-flash');
+    const defaultModel = provider === 'local' ? 'qwen2.5:1.5b'
+                       : provider === 'google' ? 'gemini-2.0-flash'
+                       : 'deepseek-chat';
+    const model = vozzSettings?.model || defaultModel;
     const temperature = vozzSettings?.temperature ?? 0.7;
     const maxTokens = vozzSettings?.maxTokens || 500;
     const systemPrompt = getSystemPrompt();
@@ -351,6 +344,56 @@ const AIAssistant: React.FC = () => {
           console.error('Ollama error:', errorText);
           assistantContent = `I'm having trouble connecting to your local AI model. Please check that Ollama is running at ${localEndpoint} and the model "${model}" is installed.\n\nError: ${response.status}`;
         }
+      } else if (provider === 'openai-compatible') {
+        const baseUrl = normalizeBaseUrl(vozzSettings?.baseUrl || 'https://api.deepseek.com/v1');
+
+        const headers = {
+          'Content-Type': 'application/json',
+        };
+        if (apiKey) {
+          headers['Authorization'] = `Bearer ${apiKey}`;
+        }
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 120000);
+
+        let response;
+        try {
+          response = await fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: model,
+              messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userMessage.content }
+              ],
+              temperature: temperature,
+              max_tokens: maxTokens,
+              stream: false,
+            }),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
+
+        if (response.ok) {
+          const data = await response.json();
+          if (data.choices && data.choices[0]?.message) {
+            const responseContent = data.choices[0].message.content;
+            if (responseContent) {
+              assistantContent = responseContent;
+            } else {
+              assistantContent = "The AI model returned an empty or blocked response.";
+            }
+          }
+        } else {
+          const errorText = await response.text();
+          console.error('OpenAI API error:', errorText);
+          assistantContent = `API error (${response.status}). Check your base URL and API key.`;
+        }
+      } else {
       } else {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
           method: 'POST',
