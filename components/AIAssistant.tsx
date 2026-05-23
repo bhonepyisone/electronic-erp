@@ -394,7 +394,6 @@ const AIAssistant: React.FC = () => {
           assistantContent = `API error (${response.status}). Check your base URL and API key.`;
         }
       } else {
-      } else {
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
           method: 'POST',
           headers: {
