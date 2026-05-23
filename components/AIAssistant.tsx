@@ -47,6 +47,17 @@ const getRemoteChatUrl = (remoteEndpoint: string): string => {
   return `${remoteEndpoint}/api/chat`;
 };
 
+const normalizeBaseUrl = (url?: string): string => {
+  const raw = (url || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
+  // Remove /chat/completions suffix and any trailing path segments (e.g., /stream) if user accidentally included them
+  let cleaned = raw.replace(/\/chat\/completions(?:\/.*)?$/i, '');
+  // Ensure the URL includes /v1 path
+  if (!cleaned.endsWith('/v1')) {
+    cleaned += '/v1';
+  }
+  return cleaned;
+};
+
 const postJsonWithTimeout = async (
   url: string,
   body: unknown,
@@ -75,8 +86,9 @@ const AIAssistant: React.FC = () => {
   const store = useAppStore();
   const vozzSettings = store.appSettings?.ai?.vozz as {
     enabled?: boolean;
-    provider?: 'local' | 'google';
+    provider?: 'local' | 'google' | 'openai-compatible';
     apiKey?: string;
+    baseUrl?: string;
     localEndpoint?: string;
     remoteEndpoint?: string;
     localHost?: string;
@@ -111,7 +123,8 @@ const AIAssistant: React.FC = () => {
   const userRole = store.currentUser?.role || 'staff';
   const isEnabled = vozzSettings?.enabled ?? true;
   const isRoleAllowed = vozzSettings?.enabledRoles?.includes(userRole) ?? true;
-  const isLocalProvider = vozzSettings?.provider === 'local';
+  const provider = vozzSettings?.provider || 'local';
+  const isLocalProvider = provider === 'local';
   
   const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState('');
