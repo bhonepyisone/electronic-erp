@@ -6,6 +6,7 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { httpsCallable, getFunctions } from 'firebase/functions';
 import { db } from '../firebase';
 import { Icon } from './icons';
+import { logActivity } from '../services/activityLog.service';
 
 const { Search } = Input;
 
@@ -20,8 +21,48 @@ type CustomerWithPortalMeta = Customer & {
 const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
     const { currentUser, customers: crmCustomers } = store;
     const [searchTerm, setSearchTerm] = useState('');
+    const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
 
     const canManage = currentUser?.role === 'super-admin' || currentUser?.role === 'admin';
+
+    // Batch actions
+    const handleBatchApprove = async () => {
+        const selected = filteredCustomers.filter(c => selectedRowKeys.includes(c.id));
+        for (const customer of selected) {
+            await handleApprove(customer, true);
+        }
+        message.success(`Approved ${selected.length} customer(s)`);
+        setSelectedRowKeys([]);
+    };
+
+    const handleBatchBlock = async () => {
+        const selected = filteredCustomers.filter(c => selectedRowKeys.includes(c.id));
+        if (!confirm(`Block ${selected.length} customer(s)?`)) return;
+        for (const customer of selected) {
+            await handleBlock(customer, true);
+        }
+        message.success(`Blocked ${selected.length} customer(s)`);
+        setSelectedRowKeys([]);
+    };
+
+    const handleBatchDelete = async () => {
+        const selected = filteredCustomers.filter(c => selectedRowKeys.includes(c.id));
+        if (!confirm(`Delete ${selected.length} customer(s)? This cannot be undone.`)) return;
+        for (const customer of selected) {
+            try {
+                await store.deleteCustomer(customer.id);
+            } catch (error) {
+                console.error(`Error deleting customer ${customer.id}:`, error);
+            }
+        }
+        message.success(`Deleted ${selected.length} customer(s)`);
+        setSelectedRowKeys([]);
+    };
+
+    const rowSelection = {
+        selectedRowKeys,
+        onChange: (keys: React.Key[]) => setSelectedRowKeys(keys),
+    };
 
     if (!canManage) {
         return (
@@ -34,22 +75,25 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
         );
     }
 
-    const handleApprove = async (customer: CustomerWithPortalMeta) => {
+    const handleApprove = async (customer: CustomerWithPortalMeta, silent?: boolean) => {
         try {
             await updateDoc(doc(db, 'customers', customer.id), {
                 status: 'approved',
                 updatedAt: new Date()
             });
 
-            message.success('Customer approved successfully');
+            logActivity(customer.id, 'approved', currentUser?.id || '', currentUser?.name || 'Unknown', 'Customer portal account approved');
+            if (!silent) {
+                message.success('Customer approved successfully');
+            }
         } catch (error) {
             console.error('Error approving customer:', error);
             message.error('Failed to approve customer');
         }
     };
 
-    const handleBlock = async (customer: CustomerWithPortalMeta) => {
-        if (!confirm(`Are you sure you want to block ${customer.name}?`)) return;
+    const handleBlock = async (customer: CustomerWithPortalMeta, silent?: boolean) => {
+        if (!silent && !confirm(`Are you sure you want to block ${customer.name}?`)) return;
         
         try {
             const currentTags = customer.tags || [];
@@ -75,6 +119,7 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
                 }
             }
 
+            logActivity(customer.id, 'blocked', currentUser?.id || '', currentUser?.name || 'Unknown', 'Customer blocked via management');
             message.success('Customer blocked successfully');
         } catch (error) {
             console.error('Error blocking customer:', error);
@@ -104,6 +149,7 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
                 }
             }
 
+            logActivity(customer.id, 'unblocked', currentUser?.id || '', currentUser?.name || 'Unknown', 'Customer unblocked via management');
             message.success('Customer unblocked successfully');
         } catch (error) {
             console.error('Error unblocking customer:', error);
@@ -247,7 +293,30 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
                 </Button>
             </div>
 
+            {selectedRowKeys.length > 0 && canManage && (
+                <div className="flex items-center gap-3 p-3 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800 rounded-lg">
+                    <span className="text-sm font-medium text-indigo-700 dark:text-indigo-300">
+                        {selectedRowKeys.length} selected
+                    </span>
+                    <div className="flex gap-2 ml-auto">
+                        <Button size="small" onClick={() => setSelectedRowKeys([])}>
+                            Clear
+                        </Button>
+                        <Button size="small" type="primary" onClick={handleBatchApprove}>
+                            Approve All
+                        </Button>
+                        <Button size="small" danger onClick={handleBatchBlock}>
+                            Block All
+                        </Button>
+                        <Button size="small" danger onClick={handleBatchDelete}>
+                            Delete All
+                        </Button>
+                    </div>
+                </div>
+            )}
+
             <Table
+                rowSelection={rowSelection}
                 columns={columns}
                 dataSource={filteredCustomers}
                 rowKey="id"

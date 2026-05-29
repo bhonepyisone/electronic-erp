@@ -1109,6 +1109,16 @@ export interface CustomerNote {
     staffName: string;
 }
 
+export interface CustomerActivity {
+    id: string;
+    customerId: string;
+    action: 'created' | 'updated' | 'blocked' | 'unblocked' | 'approved' | 'payment_received' | 'note_added' | 'deleted';
+    performedBy: string;
+    staffName: string;
+    details: string;
+    timestamp: any;
+}
+
 export interface Customer {
     id: string;
     uid?: string;

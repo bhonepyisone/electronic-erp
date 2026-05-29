@@ -1,11 +1,14 @@
 
 import React, { useState } from 'react';
-import type { Customer, SaleTransaction, CustomerNote, AppStore } from '../types';
+import type { Customer, SaleTransaction, CustomerNote, CustomerActivity, AppStore } from '../types';
 import { Table, Button, Tag, message } from 'antd';
 import CompactTabs from './CompactTabs';
 import { Icon } from './icons';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
 import { parseFirebaseDate, formatFirebaseDate } from '../utils/dateUtils';
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
+import { logActivity, getCustomerActivity } from '../services/activityLog.service';
+import ActivityTimeline from './ActivityTimeline';
 
 const CustomerProfile: React.FC<{  customer: Customer;
   sales: SaleTransaction[];
@@ -17,7 +20,7 @@ const CustomerProfile: React.FC<{  customer: Customer;
   onProcessPayment: (customerId: string, amount: number, notes?: string) => void;
 }> = ({ customer, sales, onBack, onAddNote, updateCustomer, store, onCreateSale, onProcessPayment }) => {
   const { appSettings } = store;
-  const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'financials' | 'notes'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'financials' | 'notes' | 'activity'>('overview');
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
 
   const BLOCKED_TAG = 'Blocked';
@@ -30,6 +33,29 @@ const CustomerProfile: React.FC<{  customer: Customer;
   // Credit Metrics
   const creditUsage = customer.creditLimit > 0 ? (customer.creditBalance / customer.creditLimit) * 100 : 0;
   const isOverLimit = customer.creditBalance > customer.creditLimit;
+  
+  // Spending Chart Data — group sales by month
+  const spendingByMonth = React.useMemo(() => {
+    const monthMap: Record<string, number> = {};
+    const now = new Date();
+    // Init last 12 months
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      monthMap[key] = 0;
+    }
+    sales.forEach(sale => {
+      const d = parseFirebaseDate(sale.date);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      if (monthMap[key] !== undefined) {
+        monthMap[key] += sale.totalAmount;
+      }
+    });
+    return Object.entries(monthMap).map(([month, amount]) => ({
+      month,
+      amount: Math.round(amount * 100) / 100,
+    }));
+  }, [sales]);
   
   const handleSendEmail = () => {
       window.location.href = `mailto:${customer.email}`;
@@ -48,6 +74,7 @@ const CustomerProfile: React.FC<{  customer: Customer;
                   status: 'blocked',
                   updatedAt: new Date()
               });
+              logActivity(customer.id, 'blocked', store.currentUser?.id || '', store.currentUser?.name || 'Unknown', 'Customer blocked via profile');
           } catch (error) {
               console.error('Error blocking customer:', error);
               message.error('Failed to block customer');
@@ -109,7 +136,8 @@ const CustomerProfile: React.FC<{  customer: Customer;
                   { id: 'overview', label: 'Overview' },
                   { id: 'orders', label: 'Orders' },
                   { id: 'financials', label: 'Financials' },
-                  { id: 'notes', label: 'Notes' }
+                  { id: 'notes', label: 'Notes' },
+                  { id: 'activity', label: 'Activity' }
                 ]}
                 activeTab={activeTab}
                 onTabChange={setActiveTab}
@@ -149,6 +177,30 @@ const CustomerProfile: React.FC<{  customer: Customer;
                           />
                       </div>
                       
+                      {/* Spending Chart */}
+                      {sales.length > 0 && spendingByMonth.some(d => d.amount > 0) && (
+                          <div className="mt-6 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-6">
+                              <h3 className="font-bold text-slate-900 dark:text-white mb-4">Spending Trend (12 Months)</h3>
+                              <ResponsiveContainer width="100%" height={200}>
+                                  <BarChart data={spendingByMonth}>
+                                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                                      <XAxis 
+                                          dataKey="month" 
+                                          tick={{ fontSize: 11 }}
+                                          tickFormatter={(val) => {
+                                              const parts = val.split('-');
+                                              const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+                                              return months[parseInt(parts[1]) - 1];
+                                          }}
+                                      />
+                                      <YAxis tick={{ fontSize: 11 }} tickFormatter={(val) => val >= 1000 ? `${(val/1000).toFixed(0)}k` : val} />
+                                      <Tooltip formatter={(value: number) => [formatCurrency(value, getCurrencyConfigFromSettings(appSettings)), 'Spent']} />
+                                      <Bar dataKey="amount" fill="#6366f1" radius={[4, 4, 0, 0]} />
+                                  </BarChart>
+                              </ResponsiveContainer>
+                          </div>
+                      )}
+
                       {/* Loyalty Program Card */}
                       {appSettings.loyalty.enabled && (
                           <div className="mt-6 bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-900/30 dark:to-indigo-900/30 rounded-2xl shadow-sm border border-purple-200 dark:border-purple-800 p-6">
@@ -418,6 +470,11 @@ const CustomerProfile: React.FC<{  customer: Customer;
                       <h3 className="font-bold mb-4">Customer Notes</h3>
                       <NotesSection notes={customer.notes} onAddNote={onAddNote} />
                   </div>
+              )}
+
+              {/* TAB: ACTIVITY */}
+              {activeTab === 'activity' && (
+                  <ActivityTimeline customerId={customer.id} />
               )}
 
           </div>
