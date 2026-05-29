@@ -1,7 +1,7 @@
 
 import React, { useState } from 'react';
 import type { Customer, SaleTransaction, CustomerNote, AppStore } from '../types';
-import { Table, Button, Tag } from 'antd';
+import { Table, Button, Tag, message } from 'antd';
 import CompactTabs from './CompactTabs';
 import { Icon } from './icons';
 import { formatCurrency, getCurrencyConfigFromSettings } from '../utils/currencyFormatter';
@@ -20,6 +20,8 @@ const CustomerProfile: React.FC<{  customer: Customer;
   const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'financials' | 'notes'>('overview');
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
 
+  const BLOCKED_TAG = 'Blocked';
+
   // --- Metrics & Data Prep ---
   const totalSpent = sales.reduce((sum, sale) => sum + sale.totalAmount, 0);
   const avgSpent = sales.length > 0 ? totalSpent / sales.length : 0;
@@ -29,19 +31,27 @@ const CustomerProfile: React.FC<{  customer: Customer;
   const creditUsage = customer.creditLimit > 0 ? (customer.creditBalance / customer.creditLimit) * 100 : 0;
   const isOverLimit = customer.creditBalance > customer.creditLimit;
   
-  const handleAddTag = (tagToAdd: string) => {
-    if (!customer.tags.includes(tagToAdd)) {
-      updateCustomer({ ...customer, tags: [...customer.tags, tagToAdd] });
-    }
-  };
-
   const handleSendEmail = () => {
       window.location.href = `mailto:${customer.email}`;
   };
 
-  const handleBlockCustomer = () => {
+  const handleBlockCustomer = async () => {
       if(confirm("Are you sure you want to mark this customer as Blocked?")) {
-          handleAddTag("Blocked");
+          const currentTags = customer.tags || [];
+          const newTags = currentTags.includes(BLOCKED_TAG) 
+              ? currentTags 
+              : [...currentTags, BLOCKED_TAG];
+          try {
+              await updateCustomer({ 
+                  ...customer, 
+                  tags: newTags,
+                  status: 'blocked',
+                  updatedAt: new Date()
+              });
+          } catch (error) {
+              console.error('Error blocking customer:', error);
+              message.error('Failed to block customer');
+          }
       }
   };
 

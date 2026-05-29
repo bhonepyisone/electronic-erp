@@ -52,8 +52,15 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
         if (!confirm(`Are you sure you want to block ${customer.name}?`)) return;
         
         try {
+            const currentTags = customer.tags || [];
+            const BLOCKED_TAG = 'Blocked';
+            const newTags = currentTags.includes(BLOCKED_TAG)
+                ? currentTags
+                : [...currentTags, BLOCKED_TAG];
+
             await updateDoc(doc(db, 'customers', customer.id), {
                 status: 'blocked',
+                tags: newTags,
                 updatedAt: new Date()
             });
 
@@ -77,8 +84,12 @@ const CustomerManagement: React.FC<CustomerManagementProps> = ({ store }) => {
 
     const handleUnblock = async (customer: CustomerWithPortalMeta) => {
         try {
+            const BLOCKED_TAG = 'Blocked';
+            const newTags = (customer.tags || []).filter(t => t !== BLOCKED_TAG);
+
             await updateDoc(doc(db, 'customers', customer.id), {
                 status: 'approved',
+                tags: newTags,
                 updatedAt: new Date()
             });
 
