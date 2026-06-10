@@ -1,6 +1,9 @@
-# JM505 Laptop & Parts ERP System
+# Electronic ERP
 
 An Enterprise Resource Planning (ERP) web application built for laptop and parts business operations.
+
+📦 **Repository:** [github.com/bhonepyisone/electronic-erp](https://github.com/bhonepyisone/electronic-erp)
+🌐 **Live:** [jm505-5bf10.web.app](https://jm505-5bf10.web.app)
 
 ## 🚀 Quick Start
 
